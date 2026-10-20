@@ -201,6 +201,9 @@ public class BattleBootstrapper : MonoBehaviour
         var dropHover = gameObject.AddComponent<DropHoverController>();
         dropHover.Initialize(this, boardGenerator);
 
+        var reinforcementDisplay = gameObject.AddComponent<ReinforcementWarningDisplay>();
+        reinforcementDisplay.Initialize(this, boardGenerator);
+
         BuildPlayerRuleTables();
         rangePreview = gameObject.AddComponent<PlacementRangePreview>();
         rangePreview.Initialize(this, boardGenerator);
@@ -490,7 +493,10 @@ public class BattleBootstrapper : MonoBehaviour
             PawnEvolvedLastBattle = pawn.rank > pawnRankAtBattleStart;
         }
 
-        int enemyCount = currentEncounter != null ? currentEncounter.enemies.Count : 0;
+        // 倒した敵の数（増援を含む）。TurnControllerが無ければ従来どおり初期の敵の数
+        int enemyCount = TurnController != null
+            ? TurnController.DefeatedEnemyCount
+            : (currentEncounter != null ? currentEncounter.enemies.Count : 0);
         int itemCount = TurnController != null ? TurnController.LootLedger.Collected.Count : 0;
         RunState.RecordVictory(enemyCount, itemCount, casualties.Count);
 
@@ -712,12 +718,25 @@ public class BattleBootstrapper : MonoBehaviour
                 currentHp: spawn.hp, maxHp: spawn.hp, attack: spawn.attack, statModifiers: null, statusEffects: null,
                 enemyArchetype: spawn.archetype);
             Board.PlacePiece(enemy);
-
-            // 見た目：ボスはbossPrefab、それ以外（スカウト・逃げる敵）はpawnPrefabを仮の見た目として流用
-            var prefab = spawn.archetype == EnemyArchetype.Boss ? bossPrefab : pawnPrefab;
-            var tint = spawn.archetype == EnemyArchetype.Retreater ? retreaterTintColor : enemyTintColor;
-            SpawnFixedStatVisual(prefab, spawn.position, enemy.instanceId, spawn.hp, tint);
+            SpawnEnemyVisual(enemy);
         }
+    }
+
+    // 敵の見た目を生成する（初期配置・増援の共通）。
+    // 見た目：ボスはbossPrefab、それ以外（スカウト・逃げる敵）はpawnPrefabを仮の見た目として流用
+    private void SpawnEnemyVisual(PieceSnapshot enemy)
+    {
+        var prefab = enemy.enemyArchetype == EnemyArchetype.Boss ? bossPrefab : pawnPrefab;
+        var tint = enemy.enemyArchetype == EnemyArchetype.Retreater ? retreaterTintColor : enemyTintColor;
+        SpawnFixedStatVisual(prefab, enemy.position, enemy.instanceId, enemy.maxHp, tint);
+    }
+
+    // 戦闘中に生成した駒のPieceData.Start()（旧設計のフォールバック値でHP等を上書きする）が
+    // 走った後に、BoardStateの値で表示を上書きし直す（初回のStart()と同じ理由）。
+    private IEnumerator SyncNextFrame()
+    {
+        yield return null;
+        VisualSync.SyncAll(Board);
     }
 
     // 配置完了→バトル開始、またはプレイヤーターン→ターン終了を状況に応じて実行する。
@@ -739,6 +758,15 @@ public class BattleBootstrapper : MonoBehaviour
         else if (TurnController.CurrentPhase == BattlePhase.PlayerTurn)
         {
             TurnController.EndPlayerTurn();
+
+            // このターンの終わりに出現した増援の見た目を生成する（SyncAllの前に）
+            var spawned = TurnController.LastSpawnedReinforcements;
+            if (spawned != null && spawned.Count > 0)
+            {
+                foreach (var enemy in spawned) SpawnEnemyVisual(enemy);
+                StartCoroutine(SyncNextFrame());
+            }
+
             VisualSync.SyncAll(Board);
             if (TurnController.CurrentPhase == BattlePhase.PlayerTurn)
                 intentDisplay.UpdateIntents(Board, TurnController.EnemyTurnProcessor);
@@ -779,11 +807,21 @@ public class BattleBootstrapper : MonoBehaviour
         TurnController = new BattleTurnController(
             Board, enemyTurnProcessor, playerRules, playerPatterns, pawnGrowthRules,
             Inventory,
-            a => BattleEquipmentGenerator.GenerateRandomEquipment(DropRules.GetBoostedQualityTier(a, RunState.GetSkillDropQualityBonus())),
+            (a, extraTier) => BattleEquipmentGenerator.GenerateRandomEquipment(
+                DropRules.GetBoostedQualityTier(a, RunState.GetSkillDropQualityBonus() + extraTier)),
             BattleEquipmentGenerator.CreateUpgraded);
 
         // スキル「拾得ボーナス強化」
         TurnController.PickupDoubleBoostChance = RunState.HasPickupDoubleBoostSkill() ? 0.25f : 0f;
+
+        // 増援（計画が空なら設定しない＝従来の動作のまま）
+        if (currentEncounter != null && currentEncounter.reinforcementWaves != null &&
+            currentEncounter.reinforcementWaves.Count > 0)
+        {
+            TurnController.Reinforcements = new ReinforcementScheduler(
+                currentEncounter.reinforcementWaves, boardWidth, boardHeight,
+                seed: unchecked(RunState.RunSeed * 7919 + RunState.CurrentFloor * 31 + 17));
+        }
 
         // ポーンの経験値を持ち越す（このバトルの経験値は、持ち越した値に積み上がる）
         if (TryGetPawnInstanceId(out var pawnId))

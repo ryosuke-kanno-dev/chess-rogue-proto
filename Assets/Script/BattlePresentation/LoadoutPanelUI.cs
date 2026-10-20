@@ -844,6 +844,7 @@ public class LoadoutPanelUI : MonoBehaviour
     private string BuildNextFloorInfo()
     {
         const string Unknown = "？ <color=#8890A0>（感知装備で判明）</color>";
+        const string UnknownReinforcement = "？ <color=#8890A0>（感知Lv3で判明）</color>";
 
         int level = Mathf.Clamp(bootstrapper.GetSenseLevel(), 0, RunState.MaxSenseLevel);
         string senseNote = bootstrapper.IsSenseLevelOverridden
@@ -863,15 +864,51 @@ public class LoadoutPanelUI : MonoBehaviour
             return sb.ToString();
         }
 
-        sb.Append($"敵の数: {plan.enemies.Count}体\n");
+        sb.Append($"敵の数: {plan.enemies.Count}体（初期配置）\n");
         sb.Append("種類: ").Append(level >= 1 ? BuildComposition(plan) : Unknown).Append('\n');
         sb.Append("配置: ").Append(level >= 2 ? "右の図" : Unknown).Append('\n');
+        if (level >= 3)
+            sb.Append(BuildReinforcementSummary(plan)).Append('\n');
+        else
+            sb.Append("増援: ").Append(UnknownReinforcement).Append('\n');
         if (level >= 3)
             sb.Append("詳細:\n").Append(BuildDetails(plan));
         else
             sb.Append("詳細: ").Append(Unknown);
 
         return sb.ToString();
+    }
+
+    // 感知Lv3：増援の総数と出現のタイミング（例：「増援: 計4体（Turn 4 から 3ターンごとに 1体）」）
+    private static string BuildReinforcementSummary(EncounterPlan plan)
+    {
+        var waves = plan.reinforcementWaves;
+        if (waves == null || waves.Count == 0) return "増援: なし";
+
+        int total = 0;
+        foreach (var wave in waves) total += wave.entries != null ? wave.entries.Count : 0;
+        if (total == 0) return "増援: なし";
+
+        int first = waves[0].spawnTurn;
+        int perWave = waves[0].entries.Count;
+
+        // 後のウェーブが強化される場合（ドロップ品質の加算がある、または最初のウェーブよりHPが大きい）だけ注記する
+        int firstHp = perWave > 0 ? waves[0].entries[0].hp : 0;
+        bool stronger = false;
+        foreach (var wave in waves)
+        {
+            if (wave.entries == null) continue;
+            foreach (var entry in wave.entries)
+            {
+                if (entry.dropTierBonus > 0 || entry.hp > firstHp) stronger = true;
+            }
+        }
+        string suffix = stronger ? "（後の増援ほど強く、ドロップも良くなる）" : "";
+
+        if (waves.Count == 1) return $"増援: 計{total}体（Turn {first} に {perWave}体）{suffix}";
+
+        int interval = waves[1].spawnTurn - waves[0].spawnTurn;
+        return $"増援: 計{total}体（Turn {first} から {interval}ターンごとに {perWave}体）{suffix}";
     }
 
     private string BuildComposition(EncounterPlan plan)

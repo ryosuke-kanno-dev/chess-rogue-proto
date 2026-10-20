@@ -28,12 +28,21 @@ namespace Chebyss.Battle
 
         public BattleLootLedger LootLedger { get; } = new BattleLootLedger();
 
+        // 戦闘開始後に敵陣へ出現する増援の管理（nullなら増援なし）
+        public ReinforcementScheduler Reinforcements { get; set; }
+
+        // 直近のEndPlayerTurnで出現した増援（EndPlayerTurnの冒頭で空にする。見た目の生成に使う）
+        public IReadOnlyList<PieceSnapshot> LastSpawnedReinforcements { get; private set; } = Array.Empty<PieceSnapshot>();
+
+        // このバトルで倒した敵の数（増援を含む）
+        public int DefeatedEnemyCount { get; private set; }
+
         // スキル「拾得ボーナス強化」：駒で拾ったとき、この確率でレアリティが+1ではなく+2になる
         public float PickupDoubleBoostChance { get; set; }
 
         private readonly PawnGrowthRules growthRules;
         private readonly PlayerInventory inventory;
-        private readonly Func<EnemyArchetype, EquipmentInstance> dropGenerator;
+        private readonly Func<EnemyArchetype, int, EquipmentInstance> dropGenerator;
         private readonly Func<EquipmentInstance, EquipmentInstance> upgradeGenerator;
 
         public BattleTurnController(
@@ -43,7 +52,7 @@ namespace Chebyss.Battle
             IReadOnlyDictionary<PieceType, PieceMovementPatternSO> playerPatterns,
             PawnGrowthRules growthRules,
             PlayerInventory inventory = null,
-            Func<EnemyArchetype, EquipmentInstance> dropGenerator = null,
+            Func<EnemyArchetype, int, EquipmentInstance> dropGenerator = null,
             Func<EquipmentInstance, EquipmentInstance> upgradeGenerator = null)
         {
             this.board = board;
@@ -111,11 +120,13 @@ namespace Chebyss.Battle
 
             if (outcome.targetDefeated)
             {
+                DefeatedEnemyCount++;
                 AwardExperienceForKill(target);
                 SpawnDropForDefeatedEnemy(target, targetPos);
                 if (!board.GetAllEnemyPiecePositionsOrdered().Any())
                 {
                     CurrentPhase = BattlePhase.Victory;
+                    Reinforcements?.CancelAll(); // 盤面の敵を全滅させたら、未出現の増援は取り消して勝利
                     CollectAllRemainingDrops(); // 勝利時のみ、取り残したドロップを自動回収する
                 }
             }
@@ -134,6 +145,8 @@ namespace Chebyss.Battle
 
         public void EndPlayerTurn()
         {
+            LastSpawnedReinforcements = Array.Empty<PieceSnapshot>();
+
             if (CurrentPhase != BattlePhase.PlayerTurn) return;
 
             CurrentPhase = BattlePhase.EnemyTurn;
@@ -154,6 +167,11 @@ namespace Chebyss.Battle
             }
 
             board.AdvanceTurn(); // ターン数+1・状態異常tick・プレイヤー駒のactionsLeftリセット
+
+            // 出現予定のターンに達した増援を、敵陣に出現させる（敗北のときは呼ばない）
+            if (Reinforcements != null)
+                LastSpawnedReinforcements = Reinforcements.SpawnDue(board);
+
             CurrentPhase = BattlePhase.PlayerTurn;
         }
 
@@ -209,7 +227,8 @@ namespace Chebyss.Battle
         {
             if (dropGenerator == null) return;
 
-            var item = dropGenerator(target.enemyArchetype);
+            // 第2引数は、ドロップ品質への加算（増援の後のウェーブほど大きい）
+            var item = dropGenerator(target.enemyArchetype, Reinforcements?.GetDropTierBonus(target.instanceId) ?? 0);
             if (item == null) return;
 
             // 出現時に、通常版と拾得ボーナス（+1版）を決めておく

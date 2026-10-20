@@ -166,6 +166,27 @@ namespace Chebyss.Tests
             // J. PieceSnapshotFactory
             Add("PieceSnapshotFactory: ComputeMaxActionsがBonusActionsを加味する", J_MaxActions);
 
+            // K. 増援
+            Add("増援(EncounterPlan): 後方互換とウェーブの保持", K_PlanCompat);
+            Add("増援(EncounterGenerator): 総数とウェーブの分割", K_GenCounts);
+            Add("増援(EncounterGenerator): 設定の反映（上限・増加なし・ボス割合・タイミング）", K_GenSettings);
+            Add("増援(EncounterGenerator): 体はスカウトと同じHP・攻撃力", K_GenStats);
+            Add("増援(EncounterGenerator): 初期の敵の構成は増援の有無で変わらず、決定的", K_GenDeterminism);
+            Add("EncounterGenerator: 後のウェーブほど強く、ドロップ品質が上がる", K_GenWaveScaling);
+            Add("ReinforcementScheduler: PeekWarningはturn+1の時だけ返す", K_SchedPeekTiming);
+            Add("ReinforcementScheduler: 予告のマスは最上段・2段目の空きマスで、再呼び出しで同じ", K_SchedPeekCells);
+            Add("ReinforcementScheduler: 予告と実際の出現が一致し、駒が正しく出現する", K_SchedSpawn);
+            Add("ReinforcementScheduler: 予告のマスが占有されたら別の空きマスへ出る", K_SchedOccupied);
+            Add("ReinforcementScheduler: 予告のマスが占有されたら、予告が別の空きマスに追従する", K_SchedPeekFollowsOccupied);
+            Add("ReinforcementScheduler: 空きが無ければ1ターン遅れて出る（捨てない）", K_SchedDelay);
+            Add("ReinforcementScheduler: CancelAllで全て取り消される", K_SchedCancel);
+            Add("ReinforcementScheduler: 同じseedで同じ結果・spawnRows・nullのウェーブ", K_SchedDeterministic);
+            Add("ReinforcementScheduler: 出現した駒のドロップ品質の加算を引ける", K_SchedDropBonus);
+            Add("BattleTurnController: 増援が指定ターンのEndPlayerTurn後に出現する", K_ControllerSpawn);
+            Add("BattleTurnController: 敗北ではSpawnDueを呼ばない", K_ControllerDefeat);
+            Add("BattleTurnController: 盤面の敵を全滅させると増援が取り消されて勝利", K_ControllerVictory);
+            Add("BattleTurnController: 増援のドロップ品質の加算が、ドロップ生成に渡る", K_ControllerDropTier);
+
             return list;
         }
 
@@ -2271,6 +2292,816 @@ namespace Chebyss.Tests
             AssertEqual(1, enemy.statusEffects[0].appliedTurn, "appliedTurnもコピーされる");
             AssertEqual(EnemyArchetype.Boss, enemy.enemyArchetype, "enemyArchetypeが保持される");
             AssertTrue(enemy.statusEffects is List<ActiveStatusEffect>, "statusEffectsはList<ActiveStatusEffect>の実体");
+        }
+
+        // ---------------------------------------------------------------
+        // K. 増援
+        // ---------------------------------------------------------------
+
+        private static ReinforcementWave Wave(int turn, int count, int hp = 6, int attack = 3, int dropTierBonus = 0)
+        {
+            var entries = new List<ReinforcementEntry>();
+            for (int i = 0; i < count; i++)
+                entries.Add(new ReinforcementEntry(EnemyArchetype.Scout, hp, attack, dropTierBonus));
+            return new ReinforcementWave(turn, entries);
+        }
+
+        private static void AssertWaves(EncounterPlan plan, string label, params (int turn, int count)[] expected)
+        {
+            AssertEqual(expected.Length, plan.reinforcementWaves.Count, $"{label}：ウェーブ数");
+            for (int i = 0; i < expected.Length; i++)
+            {
+                AssertEqual(expected[i].turn, plan.reinforcementWaves[i].spawnTurn, $"{label}：{i + 1}回目の出現ターン");
+                AssertEqual(expected[i].count, plan.reinforcementWaves[i].entries.Count, $"{label}：{i + 1}回目の体数");
+            }
+        }
+
+        private static int TotalReinforcements(EncounterPlan plan)
+        {
+            int total = 0;
+            foreach (var wave in plan.reinforcementWaves) total += wave.entries.Count;
+            return total;
+        }
+
+        private static void AssertSameEnemies(EncounterPlan a, EncounterPlan b, string label)
+        {
+            AssertEqual(a.enemies.Count, b.enemies.Count, $"{label}：初期の敵の数");
+            for (int i = 0; i < a.enemies.Count; i++)
+            {
+                AssertEqual(a.enemies[i].archetype, b.enemies[i].archetype, $"{label}[{i}]：種類");
+                AssertEqual(a.enemies[i].position, b.enemies[i].position, $"{label}[{i}]：位置");
+                AssertEqual(a.enemies[i].hp, b.enemies[i].hp, $"{label}[{i}]：HP");
+                AssertEqual(a.enemies[i].attack, b.enemies[i].attack, $"{label}[{i}]：攻撃力");
+            }
+        }
+
+        private static void K_PlanCompat()
+        {
+            // 既存の2引数の呼び出しはそのまま動き、増援は空
+            var plain = new EncounterPlan(3, new List<EnemySpawn>());
+            AssertTrue(plain.reinforcementWaves != null, "増援のリストはnullでない");
+            AssertEqual(0, plain.reinforcementWaves.Count, "増援のリストは空");
+
+            var nullEnemies = new EncounterPlan(2, null);
+            AssertEqual(0, nullEnemies.enemies.Count, "敵がnullなら空");
+            AssertEqual(0, nullEnemies.reinforcementWaves.Count, "増援もnullなら空");
+
+            var waves = new List<ReinforcementWave> { Wave(4, 2, 9, 4) };
+            var withWaves = new EncounterPlan(1, new List<EnemySpawn>(), waves);
+            AssertEqual(1, withWaves.reinforcementWaves.Count, "増援のウェーブが保持される");
+            AssertEqual(4, withWaves.reinforcementWaves[0].spawnTurn, "出現ターン");
+            AssertEqual(2, withWaves.reinforcementWaves[0].entries.Count, "体数");
+            AssertEqual(EnemyArchetype.Scout, withWaves.reinforcementWaves[0].entries[0].archetype, "種類");
+            AssertEqual(9, withWaves.reinforcementWaves[0].entries[0].hp, "HP");
+            AssertEqual(4, withWaves.reinforcementWaves[0].entries[0].attack, "攻撃力");
+            AssertEqual(0, withWaves.enemies.Count, "増援はenemies（初期の敵）に含まれない");
+
+            var nullEntries = new ReinforcementWave(5, null);
+            AssertEqual(0, nullEntries.entries.Count, "entriesがnullなら空");
+        }
+
+        private static void K_GenCounts()
+        {
+            var s = new EncounterGeneratorSettings();
+
+            AssertWaves(Gen(1, s, false, 1), "1階", (4, 1), (7, 1));
+            AssertWaves(Gen(4, s, false, 1), "4階", (4, 1), (7, 1), (10, 1));
+            AssertWaves(Gen(5, s, false, 1), "5階（ボス階：ceil(3×0.5)=2体）", (4, 1), (7, 1));
+            AssertWaves(Gen(7, s, false, 1), "7階（1回1体・総数4）", (4, 1), (7, 1), (10, 1), (13, 1));
+            AssertWaves(Gen(8, s, false, 1), "8階（1回2体・総数4）", (4, 2), (7, 2));
+            AssertWaves(Gen(10, s, false, 1), "10階（ボス階：総数5→ceil(2.5)=3体→[2,1]）", (4, 2), (7, 1));
+            AssertWaves(Gen(15, s, false, 1), "15階（ラスボス階：総数6→3体→[2,1]）", (4, 2), (7, 1));
+            AssertWaves(Gen(19, s, false, 1), "19階（総数8体、各2体）", (4, 2), (7, 2), (10, 2), (13, 2));
+
+            AssertEqual(2, TotalReinforcements(Gen(1, s, false, 1)), "1階の総数");
+            AssertEqual(3, TotalReinforcements(Gen(4, s, false, 1)), "4階の総数");
+            AssertEqual(2, TotalReinforcements(Gen(5, s, false, 1)), "5階の総数");
+            AssertEqual(3, TotalReinforcements(Gen(10, s, false, 1)), "10階の総数");
+            AssertEqual(8, TotalReinforcements(Gen(19, s, false, 1)), "19階の総数");
+
+            // 通常階の総数は、上限以内で、階が進んでも減らない
+            int previous = 0;
+            for (int floor = 1; floor <= 30; floor++)
+            {
+                var plan = Gen(floor, s, false, 1);
+                if (CountOf(plan, EnemyArchetype.Boss) == 1) continue;
+                int total = TotalReinforcements(plan);
+                AssertTrue(total <= s.reinforcementMaxCount, $"{floor}F：総数は上限以内");
+                AssertTrue(total >= previous, $"{floor}F：通常階の総数が減らない");
+                previous = total;
+            }
+        }
+
+        private static void K_GenSettings()
+        {
+            // 上限
+            var capped = new EncounterGeneratorSettings { reinforcementMaxCount = 3 };
+            AssertWaves(Gen(19, capped, false, 1), "上限3・19階", (4, 2), (7, 1));
+            AssertEqual(3, TotalReinforcements(Gen(29, capped, false, 1)), "上限3：29階でも3体");
+
+            // 増えない（0以下）
+            var flat = new EncounterGeneratorSettings { reinforcementIncreaseEveryFloors = 0 };
+            AssertWaves(Gen(1, flat, false, 1), "増加なし・1階", (4, 1), (7, 1));
+            AssertWaves(Gen(19, flat, false, 1), "増加なし・19階（総数2、1回2体）", (4, 2));
+            var negative = new EncounterGeneratorSettings { reinforcementIncreaseEveryFloors = -5 };
+            AssertEqual(2, TotalReinforcements(Gen(19, negative, false, 1)), "増加の間隔が負でも増えない");
+
+            // 総数0：増援なし（ボス階も）
+            var none = new EncounterGeneratorSettings { reinforcementMaxCount = 0 };
+            AssertEqual(0, Gen(1, none, false, 1).reinforcementWaves.Count, "総数0：通常階");
+            AssertEqual(0, Gen(5, none, false, 1).reinforcementWaves.Count, "総数0：ボス階も0");
+            var noneBase = new EncounterGeneratorSettings { reinforcementBaseCount = 0, reinforcementIncreaseEveryFloors = 0 };
+            AssertEqual(0, Gen(5, noneBase, false, 1).reinforcementWaves.Count, "通常階の総数が0ならボス階も0（最低1にならない）");
+
+            // ボス階の割合
+            var full = new EncounterGeneratorSettings { bossFloorReinforcementRatio = 1f };
+            AssertEqual(3, TotalReinforcements(Gen(5, full, false, 1)), "割合1.0：通常階と同じ3体");
+            var small = new EncounterGeneratorSettings { bossFloorReinforcementRatio = 0.1f };
+            AssertEqual(1, TotalReinforcements(Gen(5, small, false, 1)), "割合0.1：切り上げで1体");
+            var zero = new EncounterGeneratorSettings { bossFloorReinforcementRatio = 0f };
+            AssertEqual(1, TotalReinforcements(Gen(5, zero, false, 1)), "割合0：最低1体");
+
+            // タイミング
+            var timing = new EncounterGeneratorSettings { reinforcementFirstTurn = 2, reinforcementIntervalTurns = 5 };
+            AssertWaves(Gen(4, timing, false, 1), "最初2・間隔5", (2, 1), (7, 1), (12, 1));
+
+            // 1回2体になる階
+            var twoFrom1 = new EncounterGeneratorSettings { reinforcementTwoPerWaveFromFloor = 1 };
+            AssertWaves(Gen(1, twoFrom1, false, 1), "1階から1回2体", (4, 2));
+            var oneAlways = new EncounterGeneratorSettings { reinforcementTwoPerWaveFromFloor = 100 };
+            var plan = Gen(19, oneAlways, false, 1);
+            AssertEqual(8, plan.reinforcementWaves.Count, "常に1回1体：8ウェーブ");
+            AssertEqual(4 + 7 * 3, plan.reinforcementWaves[7].spawnTurn, "最後のウェーブのターン");
+        }
+
+        private static void K_GenStats()
+        {
+            var s = new EncounterGeneratorSettings();
+
+            foreach (bool retreater in new[] { false, true })
+            {
+                for (int floor = 1; floor <= 30; floor++)
+                {
+                    var plan = Gen(floor, s, retreater, 900 + floor);
+                    var scout = FirstOf(plan, EnemyArchetype.Scout);
+                    for (int k = 0; k < plan.reinforcementWaves.Count; k++)
+                    {
+                        foreach (var entry in plan.reinforcementWaves[k].entries)
+                        {
+                            AssertEqual(EnemyArchetype.Scout, entry.archetype, $"{floor}F：増援はスカウト");
+
+                            // 1回目（k=0）のウェーブは、その階のスカウトと同じ。2回目以降はK_GenWaveScalingで検証する
+                            if (k == 0)
+                            {
+                                AssertEqual(scout.hp, entry.hp, $"{floor}F：1回目の増援のHPはその階のスカウトと同じ");
+                                AssertEqual(scout.attack, entry.attack, $"{floor}F：1回目の増援の攻撃力はその階のスカウトと同じ");
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 具体例：7階のスカウトはHP12・攻撃力5（1回目）
+            var floor7 = Gen(7, s, false, 1);
+            AssertEqual(12, floor7.reinforcementWaves[0].entries[0].hp, "7階の増援のHP=6+6");
+            AssertEqual(5, floor7.reinforcementWaves[0].entries[0].attack, "7階の増援の攻撃力=3+2");
+        }
+
+        private static void K_GenDeterminism()
+        {
+            var withReinforcements = new EncounterGeneratorSettings();
+            var without = new EncounterGeneratorSettings { reinforcementMaxCount = 0 };
+
+            foreach (int seed in new[] { 1, 77, 12345 })
+            {
+                for (int floor = 1; floor <= 30; floor++)
+                {
+                    var a = Gen(floor, withReinforcements, true, seed);
+                    var b = Gen(floor, without, true, seed);
+                    var again = Gen(floor, withReinforcements, true, seed);
+
+                    // 増援の有無で、初期の敵の構成・配置が変わらない（増援でrngを消費しない）
+                    AssertSameEnemies(a, b, $"{floor}F(seed{seed}) 増援あり/なし");
+                    AssertEqual(0, b.reinforcementWaves.Count, $"{floor}F：総数0なら増援なし");
+
+                    // 同じ入力なら同じ結果
+                    AssertSameEnemies(a, again, $"{floor}F(seed{seed}) 2回生成");
+                    AssertEqual(a.reinforcementWaves.Count, again.reinforcementWaves.Count, $"{floor}F：ウェーブ数");
+                    for (int i = 0; i < a.reinforcementWaves.Count; i++)
+                    {
+                        AssertEqual(a.reinforcementWaves[i].spawnTurn, again.reinforcementWaves[i].spawnTurn, $"{floor}F[{i}]：出現ターン");
+                        AssertEqual(a.reinforcementWaves[i].entries.Count, again.reinforcementWaves[i].entries.Count, $"{floor}F[{i}]：体数");
+                    }
+                }
+            }
+        }
+
+        private static void AssertWaveValues(EncounterPlan plan, string label, int perWave, int[] hp, int[] attack, int[] bonus)
+        {
+            AssertEqual(hp.Length, plan.reinforcementWaves.Count, $"{label}：ウェーブ数");
+            for (int k = 0; k < hp.Length; k++)
+            {
+                var entries = plan.reinforcementWaves[k].entries;
+                if (perWave > 0) AssertEqual(perWave, entries.Count, $"{label}：{k + 1}回目の体数");
+                foreach (var entry in entries)
+                {
+                    AssertEqual(hp[k], entry.hp, $"{label}：{k + 1}回目のHP");
+                    AssertEqual(attack[k], entry.attack, $"{label}：{k + 1}回目の攻撃力");
+                    AssertEqual(bonus[k], entry.dropTierBonus, $"{label}：{k + 1}回目のdropTierBonus");
+                }
+            }
+        }
+
+        private static void K_GenWaveScaling()
+        {
+            var s = new EncounterGeneratorSettings();
+
+            // 7階：スカウトHP12・攻撃力5。4ウェーブ、1回1体
+            var floor7 = Gen(7, s, false, 1);
+            AssertEqual(12, FirstOf(floor7, EnemyArchetype.Scout).hp, "前提：7階のスカウトHP");
+            AssertEqual(5, FirstOf(floor7, EnemyArchetype.Scout).attack, "前提：7階のスカウト攻撃力");
+            AssertWaveValues(floor7, "7階", 1, new[] { 12, 14, 17, 19 }, new[] { 5, 5, 6, 6 }, new[] { 0, 0, 1, 1 });
+
+            // 19階：スカウトHP24・攻撃力9。4ウェーブ、1回2体（同じウェーブの2体は同じ値）
+            var floor19 = Gen(19, s, false, 1);
+            AssertEqual(24, FirstOf(floor19, EnemyArchetype.Scout).hp, "前提：19階のスカウトHP");
+            AssertEqual(9, FirstOf(floor19, EnemyArchetype.Scout).attack, "前提：19階のスカウト攻撃力");
+            AssertWaveValues(floor19, "19階", 2, new[] { 24, 29, 34, 38 }, new[] { 9, 9, 10, 10 }, new[] { 0, 0, 1, 1 });
+
+            // HPの増加率0：全ウェーブのHPがスカウトと同じ
+            var noHp = new EncounterGeneratorSettings { reinforcementHpGrowthPerWave = 0f };
+            AssertWaveValues(Gen(7, noHp, false, 1), "HP増加0", 1, new[] { 12, 12, 12, 12 }, new[] { 5, 5, 6, 6 }, new[] { 0, 0, 1, 1 });
+
+            // 攻撃力の増加間隔0：全ウェーブの攻撃力がスカウトと同じ
+            var noAtk = new EncounterGeneratorSettings { reinforcementAttackIncreaseEveryWaves = 0 };
+            AssertWaveValues(Gen(7, noAtk, false, 1), "攻撃力増加なし", 1, new[] { 12, 14, 17, 19 }, new[] { 5, 5, 5, 5 }, new[] { 0, 0, 1, 1 });
+
+            // ドロップ品質の加算：FromWave=0は全て0、FromWave=1・Bonus=2は全て2、FromWave=2は2回目以降だけ1
+            var noDrop = new EncounterGeneratorSettings { reinforcementDropTierBonusFromWave = 0 };
+            AssertWaveValues(Gen(7, noDrop, false, 1), "ドロップ加算なし", 1, new[] { 12, 14, 17, 19 }, new[] { 5, 5, 6, 6 }, new[] { 0, 0, 0, 0 });
+            var allTwo = new EncounterGeneratorSettings { reinforcementDropTierBonusFromWave = 1, reinforcementDropTierBonus = 2 };
+            AssertWaveValues(Gen(7, allTwo, false, 1), "FromWave=1・Bonus=2", 1, new[] { 12, 14, 17, 19 }, new[] { 5, 5, 6, 6 }, new[] { 2, 2, 2, 2 });
+            var fromTwo = new EncounterGeneratorSettings { reinforcementDropTierBonusFromWave = 2 };
+            AssertWaveValues(Gen(7, fromTwo, false, 1), "FromWave=2", 1, new[] { 12, 14, 17, 19 }, new[] { 5, 5, 6, 6 }, new[] { 0, 1, 1, 1 });
+
+            // 段階の設定を変えても、初期の敵の構成・配置と、増援の総数・出現ターンは変わらない
+            var variants = new[]
+            {
+                noHp, noAtk, noDrop, allTwo, fromTwo,
+                new EncounterGeneratorSettings
+                {
+                    reinforcementHpGrowthPerWave = 0.5f,
+                    reinforcementAttackIncreaseEveryWaves = 1,
+                    reinforcementAttackIncreaseAmount = 3,
+                    reinforcementDropTierBonusFromWave = 1,
+                    reinforcementDropTierBonus = 3
+                }
+            };
+            foreach (int seed in new[] { 1, 77, 12345 })
+            {
+                for (int floor = 1; floor <= 30; floor++)
+                {
+                    var baseline = Gen(floor, s, true, seed);
+                    foreach (var variant in variants)
+                    {
+                        var other = Gen(floor, variant, true, seed);
+                        AssertSameEnemies(baseline, other, $"{floor}F(seed{seed}) 段階の設定違い");
+                        AssertEqual(baseline.reinforcementWaves.Count, other.reinforcementWaves.Count, $"{floor}F：ウェーブ数");
+                        for (int i = 0; i < baseline.reinforcementWaves.Count; i++)
+                        {
+                            AssertEqual(baseline.reinforcementWaves[i].spawnTurn, other.reinforcementWaves[i].spawnTurn, $"{floor}F[{i}]：出現ターン");
+                            AssertEqual(baseline.reinforcementWaves[i].entries.Count, other.reinforcementWaves[i].entries.Count, $"{floor}F[{i}]：体数");
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void K_SchedDropBonus()
+        {
+            var board = NewBoardWithKing(20);
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 1, 6, 3, 0), Wave(2, 1, 6, 3, 1) }, 8, 8, 5);
+
+            board.AdvanceTurn(); // 1
+            var first = scheduler.SpawnDue(board);
+            AssertEqual(1, first.Count, "1回目の体が出現する");
+            board.AdvanceTurn(); // 2
+            var second = scheduler.SpawnDue(board);
+            AssertEqual(1, second.Count, "2回目の体が出現する");
+
+            AssertEqual(0, scheduler.GetDropTierBonus(first[0].instanceId), "bonus 0 の体は0");
+            AssertEqual(1, scheduler.GetDropTierBonus(second[0].instanceId), "bonus 1 の体は1");
+            AssertEqual(0, scheduler.GetDropTierBonus(-999), "未知のIDは0");
+
+            // CancelAllでは記録を消さない
+            scheduler.CancelAll();
+            AssertEqual(1, scheduler.GetDropTierBonus(second[0].instanceId), "CancelAllの後も記録は残る");
+            AssertEqual(0, scheduler.GetDropTierBonus(first[0].instanceId), "CancelAllの後もbonus 0 は0");
+        }
+
+        private static void K_ControllerDropTier()
+        {
+            // 最上段(y=7)を、(3,7)だけ空けて味方で埋める。spawnRows=1なので、増援は必ず(3,7)に出る
+            var board = NewBoardWithKing(20);
+            board.PlacePiece(Player(PieceType.Rook, 3, 3, 10, 3));
+            for (int x = 0; x < 8; x++)
+            {
+                if (x == 3) continue;
+                board.PlacePiece(Player(PieceType.Knight, x, 7, 10, 3));
+            }
+            // 初期の敵：ルークに隣接して動かない位置（下方向に攻撃できる）
+            board.PlacePiece(Enemy(EnemyArchetype.Scout, 3, 2, 3, 2));
+
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 1, 3, 2, 1) }, 8, 8, 5, 1);
+
+            var extraTiers = new List<int>();
+            var rules = new Dictionary<PieceType, IMovementAttackRule> { { PieceType.Rook, new RookLineRule() } };
+            var patterns = new Dictionary<PieceType, PieceMovementPatternSO> { { PieceType.Rook, NewRookPattern(0f) } };
+            var controller = new BattleTurnController(
+                board, NewProcessor(3), rules, patterns, new PawnGrowthRules(),
+                inventory: null,
+                dropGenerator: (archetype, extraTier) =>
+                {
+                    extraTiers.Add(extraTier);
+                    return SimpleItem("ドロップ");
+                });
+            controller.Reinforcements = scheduler;
+
+            // 1回目のターン終了で、増援が(3,7)に出現する
+            controller.EndPlayerTurn();
+            AssertEqual(1, controller.LastSpawnedReinforcements.Count, "増援が出現する");
+            AssertEqual(V(3, 7), controller.LastSpawnedReinforcements[0].position, "増援は(3,7)に出現する");
+            AssertEqual(0, extraTiers.Count, "まだドロップ生成は呼ばれていない");
+
+            // 増援を倒す：extraTier=1
+            AssertEqual(ActionResult.Success, controller.ExecuteAttack(V(3, 3), V(3, 7), out var outcome1), "増援への攻撃が成功する");
+            AssertTrue(outcome1.targetDefeated, "増援を倒す");
+            AssertEqual(1, extraTiers.Count, "ドロップ生成が1回呼ばれる");
+            AssertEqual(1, extraTiers[0], "増援のドロップ品質の加算（1）が渡る");
+            AssertEqual(BattlePhase.PlayerTurn, controller.CurrentPhase, "初期の敵が残っているので勝利ではない");
+
+            // 初期の敵を倒す：extraTier=0
+            controller.EndPlayerTurn();
+            AssertEqual(ActionResult.Success, controller.ExecuteAttack(V(3, 3), V(3, 2), out var outcome2), "初期の敵への攻撃が成功する");
+            AssertTrue(outcome2.targetDefeated, "初期の敵を倒す");
+            AssertEqual(2, extraTiers.Count, "ドロップ生成が2回呼ばれる");
+            AssertEqual(0, extraTiers[1], "初期の敵のドロップ品質の加算は0");
+            AssertEqual(BattlePhase.Victory, controller.CurrentPhase, "全滅で勝利");
+
+            // 増援なし（Reinforcements=null）でも、加算0で呼ばれる
+            var board2 = NewBoardWithKing(20);
+            board2.PlacePiece(Player(PieceType.Rook, 3, 3, 10, 3));
+            board2.PlacePiece(Enemy(EnemyArchetype.Scout, 3, 5, 3, 2));
+            var extra2 = new List<int>();
+            var plain = new BattleTurnController(
+                board2, NewProcessor(3), rules, patterns, new PawnGrowthRules(),
+                inventory: null,
+                dropGenerator: (archetype, extraTier) => { extra2.Add(extraTier); return SimpleItem("ドロップ"); });
+            plain.ExecuteAttack(V(3, 3), V(3, 5), out _);
+            AssertEqual(1, extra2.Count, "増援なし：ドロップ生成が1回呼ばれる");
+            AssertEqual(0, extra2[0], "増援なし：加算は0");
+        }
+
+        private static void K_SchedPeekTiming()
+        {
+            var board = NewBoardWithKing(20);
+            var scheduler = new ReinforcementScheduler(new[] { Wave(3, 2) }, 8, 8, 11);
+
+            AssertTrue(scheduler.HasPending, "未出現の増援がある");
+            AssertEqual(3, scheduler.NextSpawnTurn, "次の出現ターン");
+            AssertEqual(2, scheduler.RemainingUnits, "未出現の体数");
+
+            AssertTrue(!scheduler.PeekWarning(board).HasValue, "Turn0：まだ予告しない");
+            board.AdvanceTurn(); // 1
+            AssertTrue(!scheduler.PeekWarning(board).HasValue, "Turn1：まだ予告しない");
+            board.AdvanceTurn(); // 2
+
+            var warning = scheduler.PeekWarning(board);
+            AssertTrue(warning.HasValue, "Turn2：出現の1ターン前に予告する");
+            AssertEqual(3, warning.Value.spawnTurn, "予告の出現ターン");
+            AssertEqual(2, warning.Value.cells.Count, "予告のマスは2つ");
+
+            AssertEqual(0, scheduler.SpawnDue(board).Count, "Turn2：まだ出現しない");
+            AssertEqual(2, scheduler.RemainingUnits, "出現していないので体数は変わらない");
+
+            board.AdvanceTurn(); // 3
+            AssertTrue(!scheduler.PeekWarning(board).HasValue, "Turn3：次のターンの予定がなければ予告なし");
+        }
+
+        private static void K_SchedPeekCells()
+        {
+            // 最上段・2段目（y=7,6）の16マスのうち、10マスを埋めて、空き6マスだけから選ばれることを確認する
+            var board = NewBoardWithKing(20);
+            for (int x = 0; x < 8; x++) board.PlacePiece(Enemy(EnemyArchetype.Scout, x, 7, 5, 2));
+            for (int x = 0; x < 2; x++) board.PlacePiece(Enemy(EnemyArchetype.Scout, x, 6, 5, 2));
+
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 6) }, 8, 8, 5);
+            var warning = scheduler.PeekWarning(board);
+            AssertTrue(warning.HasValue, "予告がある");
+            AssertSetEqual(new[] { V(2, 6), V(3, 6), V(4, 6), V(5, 6), V(6, 6), V(7, 6) }, warning.Value.cells, "空きマスだけが選ばれる");
+
+            // 再呼び出しで同じマス（順序も同じ）
+            var again = scheduler.PeekWarning(board);
+            AssertEqual(warning.Value.cells.Count, again.Value.cells.Count, "再呼び出しのマスの数");
+            for (int i = 0; i < warning.Value.cells.Count; i++)
+                AssertEqual(warning.Value.cells[i], again.Value.cells[i], $"再呼び出しで同じマス[{i}]");
+
+            // 盤面が空なら、最上段・2段目の中から重複なく選ばれる
+            var empty = NewBoardWithKing(20);
+            var scheduler2 = new ReinforcementScheduler(new[] { Wave(1, 5) }, 8, 8, 9);
+            var w2 = scheduler2.PeekWarning(empty);
+            var seen = new HashSet<Vector2Int>();
+            foreach (var cell in w2.Value.cells)
+            {
+                AssertTrue(cell.y == 6 || cell.y == 7, $"最上段・2段目の中（{cell}）");
+                AssertTrue(cell.x >= 0 && cell.x < 8, "盤面内");
+                AssertTrue(!empty.IsOccupied(cell), "空きマス");
+                AssertTrue(seen.Add(cell), "重複しない");
+            }
+            AssertEqual(5, w2.Value.cells.Count, "必要数だけ選ばれる");
+
+            // 空きマスが必要数より少ないときは、ある分だけ
+            var crowded = NewBoardWithKing(20);
+            for (int x = 0; x < 8; x++)
+            {
+                crowded.PlacePiece(Enemy(EnemyArchetype.Scout, x, 7, 5, 2));
+                if (x != 3) crowded.PlacePiece(Enemy(EnemyArchetype.Scout, x, 6, 5, 2));
+            }
+            var scheduler3 = new ReinforcementScheduler(new[] { Wave(1, 3) }, 8, 8, 9);
+            var w3 = scheduler3.PeekWarning(crowded);
+            AssertTrue(w3.HasValue, "空きが1つでも予告する");
+            AssertSetEqual(new[] { V(3, 6) }, w3.Value.cells, "空きは(3,6)だけ");
+        }
+
+        private static void K_SchedSpawn()
+        {
+            var board = NewBoardWithKing(20);
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 2, 9, 4) }, 8, 8, 5);
+
+            var warning = scheduler.PeekWarning(board);
+            AssertTrue(warning.HasValue, "予告がある");
+            AssertEqual(0, scheduler.SpawnDue(board).Count, "Turn0：出現しない");
+
+            board.AdvanceTurn(); // 1
+            var spawned = scheduler.SpawnDue(board);
+            AssertEqual(2, spawned.Count, "2体が出現する");
+
+            // 予告のマスと実際の出現マスが一致する
+            AssertSetEqual(warning.Value.cells, new[] { spawned[0].position, spawned[1].position }, "予告と実際の出現が同じマス");
+
+            var ids = new HashSet<int>();
+            foreach (var piece in spawned)
+            {
+                AssertTrue(!piece.isPlayerSide, "敵側");
+                AssertEqual(EnemyArchetype.Scout, piece.enemyArchetype, "スカウト");
+                AssertEqual(9, piece.currentHp, "HP");
+                AssertEqual(9, piece.maxHp, "最大HP");
+                AssertEqual(4, piece.attack, "攻撃力");
+                AssertTrue(ids.Add(piece.instanceId), "instanceIdは一意");
+                AssertTrue(board.TryGetEnemyPiece(piece.position, out var onBoard), "盤面に出現している");
+                AssertEqual(piece.instanceId, onBoard.instanceId, "盤面の駒のid");
+            }
+
+            AssertTrue(!scheduler.HasPending, "全て出現したので未出現なし");
+            AssertEqual(0, scheduler.RemainingUnits, "残り0体");
+            AssertEqual(-1, scheduler.NextSpawnTurn, "次の出現ターンは-1");
+            AssertTrue(!scheduler.PeekWarning(board).HasValue, "予告なし");
+            AssertEqual(0, scheduler.SpawnDue(board).Count, "2回目は何も出ない");
+
+            // 複数ウェーブ
+            var board2 = NewBoardWithKing(20);
+            var scheduler2 = new ReinforcementScheduler(new[] { Wave(2, 1), Wave(4, 2) }, 8, 8, 7);
+            board2.AdvanceTurn(); // 1
+            AssertEqual(0, scheduler2.SpawnDue(board2).Count, "Turn1：出現なし");
+            board2.AdvanceTurn(); // 2
+            AssertEqual(1, scheduler2.SpawnDue(board2).Count, "Turn2：1体");
+            AssertEqual(2, scheduler2.RemainingUnits, "残り2体");
+            AssertEqual(4, scheduler2.NextSpawnTurn, "次はTurn4");
+            board2.AdvanceTurn(); // 3
+            AssertEqual(0, scheduler2.SpawnDue(board2).Count, "Turn3：出現なし");
+            board2.AdvanceTurn(); // 4
+            AssertEqual(2, scheduler2.SpawnDue(board2).Count, "Turn4：2体");
+            AssertTrue(!scheduler2.HasPending, "全て出現");
+        }
+
+        private static void K_SchedOccupied()
+        {
+            var board = NewBoardWithKing(20);
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 1) }, 8, 8, 3);
+
+            var warning = scheduler.PeekWarning(board);
+            var reserved = warning.Value.cells[0];
+
+            // 予告のマスを、味方が占有する
+            board.PlacePiece(Player(PieceType.Knight, reserved.x, reserved.y, 10, 3));
+            board.AdvanceTurn();
+
+            var spawned = scheduler.SpawnDue(board);
+            AssertEqual(1, spawned.Count, "別のマスへ出現する");
+            AssertTrue(spawned[0].position != reserved, "予告のマスとは別のマス");
+            AssertTrue(spawned[0].position.y == 6 || spawned[0].position.y == 7, "最上段・2段目の中");
+            AssertTrue(board.TryGetEnemyPiece(spawned[0].position, out _), "盤面に出現している");
+            AssertTrue(board.TryGetPlayerPiece(reserved, out _), "占有していた味方はそのまま");
+        }
+
+        private static void K_SchedPeekFollowsOccupied()
+        {
+            var board = NewBoardWithKing(20);
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 2) }, 8, 8, 5);
+
+            var first = scheduler.PeekWarning(board);
+            AssertTrue(first.HasValue, "予告がある");
+            AssertEqual(2, first.Value.cells.Count, "予告のマスは2つ");
+            var c0 = first.Value.cells[0];
+            var c1 = first.Value.cells[1];
+
+            // 予告のマスc0に、味方を置く
+            board.PlacePiece(Player(PieceType.Knight, c0.x, c0.y, 10, 3));
+
+            var second = scheduler.PeekWarning(board);
+            AssertTrue(second.HasValue, "再度の予告がある");
+            AssertEqual(2, second.Value.cells.Count, "予告のマスは2つのまま");
+            var secondCells = new List<Vector2Int>(second.Value.cells);
+            AssertTrue(!secondCells.Contains(c0), "占有されたマスは予告から外れる");
+            AssertTrue(secondCells.Contains(c1), "占有されていないマスは予告に残る");
+            var seen = new HashSet<Vector2Int>();
+            foreach (var cell in secondCells)
+            {
+                AssertTrue(cell.y == 6 || cell.y == 7, $"最上段・2段目の中（{cell}）");
+                AssertTrue(cell.x >= 0 && cell.x < 8, "盤面内");
+                AssertTrue(!board.IsOccupied(cell), $"空きマス（{cell}）");
+                AssertTrue(seen.Add(cell), "重複しない");
+            }
+
+            // 盤面が変わらなければ、同じマスが同じ順序で返る
+            var third = scheduler.PeekWarning(board);
+            AssertEqual(secondCells.Count, third.Value.cells.Count, "3回目のマスの数");
+            for (int i = 0; i < secondCells.Count; i++)
+                AssertEqual(secondCells[i], third.Value.cells[i], $"直前と同じ順序で同じマス[{i}]");
+
+            // 実際の出現マスは、直前の予告と一致する
+            board.AdvanceTurn();
+            var spawned = scheduler.SpawnDue(board);
+            AssertEqual(2, spawned.Count, "2体が出現する");
+            AssertSetEqual(secondCells, new[] { spawned[0].position, spawned[1].position }, "出現マスが直前の予告と一致");
+
+            // 別のケース：最後の予告の後に、敵の移動などで埋まった場合は、出現時に別のマスへ出る
+            var board2 = NewBoardWithKing(20);
+            var scheduler2 = new ReinforcementScheduler(new[] { Wave(1, 2) }, 8, 8, 5);
+            var warning2 = scheduler2.PeekWarning(board2);
+            var blocked = warning2.Value.cells[0];
+            board2.PlacePiece(Enemy(EnemyArchetype.Retreater, blocked.x, blocked.y, 4, 1));
+
+            board2.AdvanceTurn();
+            var spawned2 = scheduler2.SpawnDue(board2);
+            AssertEqual(2, spawned2.Count, "2体が出現する");
+            AssertTrue(spawned2[0].position != blocked && spawned2[1].position != blocked, "占有されたマスには出現しない");
+            AssertTrue(spawned2[0].position != spawned2[1].position, "2体の位置は異なる");
+            AssertTrue(board2.TryGetEnemyPiece(blocked, out var occupant) && occupant.enemyArchetype == EnemyArchetype.Retreater,
+                "占有していた敵はそのまま");
+        }
+
+        private static void K_SchedDelay()
+        {
+            // 最上段・2段目を全て埋める
+            var board = NewBoardWithKing(20);
+            for (int x = 0; x < 8; x++)
+            {
+                board.PlacePiece(Enemy(EnemyArchetype.Scout, x, 7, 5, 2));
+                board.PlacePiece(Enemy(EnemyArchetype.Scout, x, 6, 5, 2));
+            }
+
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 2) }, 8, 8, 4);
+
+            AssertTrue(!scheduler.PeekWarning(board).HasValue, "空きが無いので予告するマスが無い");
+            board.AdvanceTurn(); // 1
+            AssertEqual(0, scheduler.SpawnDue(board).Count, "空きが無ければ出現しない");
+            AssertTrue(scheduler.HasPending, "捨てられずに残る");
+            AssertEqual(2, scheduler.RemainingUnits, "体数は減らない");
+            AssertEqual(2, scheduler.NextSpawnTurn, "次のターンへ持ち越される");
+
+            // 1マス空ける：次のターンに1体だけ出る
+            board.RemovePiece(false, V(2, 7));
+            board.AdvanceTurn(); // 2
+            var second = scheduler.SpawnDue(board);
+            AssertEqual(1, second.Count, "空いたマスに1体だけ出現する");
+            AssertEqual(V(2, 7), second[0].position, "空いたマスに出る");
+            AssertEqual(1, scheduler.RemainingUnits, "残り1体");
+            AssertEqual(3, scheduler.NextSpawnTurn, "残りはさらに次のターンへ");
+
+            // もう1マス空ける
+            board.RemovePiece(false, V(5, 6));
+            board.AdvanceTurn(); // 3
+            var third = scheduler.SpawnDue(board);
+            AssertEqual(1, third.Count, "最後の1体が出現する");
+            AssertEqual(V(5, 6), third[0].position, "空いたマスに出る");
+            AssertTrue(!scheduler.HasPending, "全て出現した");
+
+            // 遅延した体は、予告の対象になる（次のターンの予告に含まれる）
+            var board2 = NewBoardWithKing(20);
+            for (int x = 0; x < 8; x++)
+            {
+                board2.PlacePiece(Enemy(EnemyArchetype.Scout, x, 7, 5, 2));
+                board2.PlacePiece(Enemy(EnemyArchetype.Scout, x, 6, 5, 2));
+            }
+            var scheduler2 = new ReinforcementScheduler(new[] { Wave(1, 1) }, 8, 8, 4);
+            board2.AdvanceTurn(); // 1
+            scheduler2.SpawnDue(board2);                 // 空きが無く遅延（出現は2へ）
+            board2.RemovePiece(false, V(0, 6));          // 空きができた
+            var warning = scheduler2.PeekWarning(board2); // turn1+1=2
+            AssertTrue(warning.HasValue, "遅延した体が予告に含まれる");
+            AssertEqual(2, warning.Value.spawnTurn, "遅延後の出現ターン");
+            AssertSetEqual(new[] { V(0, 6) }, warning.Value.cells, "空いたマスが予告される");
+        }
+
+        private static void K_SchedCancel()
+        {
+            var board = NewBoardWithKing(20);
+            var scheduler = new ReinforcementScheduler(new[] { Wave(2, 1), Wave(5, 2) }, 8, 8, 6);
+            AssertTrue(scheduler.HasPending, "取り消す前は未出現がある");
+            AssertEqual(3, scheduler.RemainingUnits, "3体");
+
+            board.AdvanceTurn(); // 1
+            AssertTrue(scheduler.PeekWarning(board).HasValue, "取り消す前は予告がある");
+
+            scheduler.CancelAll();
+            AssertTrue(!scheduler.HasPending, "取り消すとHasPendingはfalse");
+            AssertEqual(0, scheduler.RemainingUnits, "残り0体");
+            AssertEqual(-1, scheduler.NextSpawnTurn, "次の出現ターンは-1");
+            AssertTrue(!scheduler.PeekWarning(board).HasValue, "予告なし");
+
+            int enemiesBefore = new List<Vector2Int>(board.GetAllEnemyPiecePositionsOrdered()).Count;
+            for (int i = 0; i < 6; i++)
+            {
+                board.AdvanceTurn();
+                AssertEqual(0, scheduler.SpawnDue(board).Count, $"取り消した後はTurn{board.CurrentTurn}でも何も出ない");
+            }
+            AssertEqual(enemiesBefore, new List<Vector2Int>(board.GetAllEnemyPiecePositionsOrdered()).Count, "盤面に敵が増えない");
+        }
+
+        private static List<Vector2Int> RunSchedulerForPositions(int seed, int rows = 2)
+        {
+            var board = NewBoardWithKing(20);
+            board.PlacePiece(Enemy(EnemyArchetype.Scout, 3, 7, 5, 2));
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 3), Wave(2, 2) }, 8, 8, seed, rows);
+
+            var positions = new List<Vector2Int>();
+            var peek = scheduler.PeekWarning(board);
+            foreach (var cell in peek.Value.cells) positions.Add(cell);
+
+            for (int turn = 1; turn <= 2; turn++)
+            {
+                board.AdvanceTurn();
+                foreach (var piece in scheduler.SpawnDue(board)) positions.Add(piece.position);
+                var next = scheduler.PeekWarning(board);
+                if (next.HasValue) foreach (var cell in next.Value.cells) positions.Add(cell);
+            }
+            return positions;
+        }
+
+        private static void K_SchedDeterministic()
+        {
+            var a = RunSchedulerForPositions(42);
+            var b = RunSchedulerForPositions(42);
+            AssertEqual(a.Count, b.Count, "同じseed：結果の数");
+            for (int i = 0; i < a.Count; i++) AssertEqual(a[i], b[i], $"同じseedで同じ結果[{i}]");
+
+            // 別のseedでは、結果が変わりうる（20個のseedの全てが同じになる確率は無視できる）
+            bool differs = false;
+            for (int seed = 1; seed <= 20 && !differs; seed++)
+            {
+                var other = RunSchedulerForPositions(seed);
+                for (int i = 0; i < Math.Min(a.Count, other.Count); i++)
+                    if (a[i] != other[i]) { differs = true; break; }
+            }
+            AssertTrue(differs, "seedが違えば出現マスも変わりうる");
+
+            // spawnRows=1：最上段だけ
+            var board = NewBoardWithKing(20);
+            var oneRow = new ReinforcementScheduler(new[] { Wave(1, 3) }, 8, 8, 1, 1);
+            foreach (var cell in oneRow.PeekWarning(board).Value.cells)
+                AssertEqual(7, cell.y, "spawnRows=1：最上段だけ");
+
+            // ウェーブがnull・空のとき
+            var none = new ReinforcementScheduler(null, 8, 8, 1);
+            AssertTrue(!none.HasPending, "nullなら増援なし");
+            AssertEqual(-1, none.NextSpawnTurn, "nullなら次の出現ターンは-1");
+            AssertTrue(!none.PeekWarning(board).HasValue, "nullなら予告なし");
+            AssertEqual(0, none.SpawnDue(board).Count, "nullなら出現なし");
+            var empty = new ReinforcementScheduler(new List<ReinforcementWave>(), 8, 8, 1);
+            AssertTrue(!empty.HasPending, "空なら増援なし");
+        }
+
+        private static BattleTurnController NewController(BoardState board, int kingDamage, ReinforcementScheduler scheduler)
+        {
+            var rules = new Dictionary<PieceType, IMovementAttackRule>
+            {
+                { PieceType.Rook, new RookLineRule() }
+            };
+            var patterns = new Dictionary<PieceType, PieceMovementPatternSO>
+            {
+                { PieceType.Rook, NewRookPattern(0f) }
+            };
+            var controller = new BattleTurnController(board, NewProcessor(kingDamage), rules, patterns, new PawnGrowthRules());
+            controller.Reinforcements = scheduler;
+            return controller;
+        }
+
+        private static void K_ControllerSpawn()
+        {
+            var board = NewBoardWithKing(20);
+            board.PlacePiece(Player(PieceType.Rook, 0, 0, 10, 3));
+            board.PlacePiece(Enemy(EnemyArchetype.Scout, 7, 7, 10, 2));
+            var scheduler = new ReinforcementScheduler(new[] { Wave(2, 1, 9, 4) }, 8, 8, 3);
+            var controller = NewController(board, 3, scheduler);
+
+            AssertEqual(0, controller.LastSpawnedReinforcements.Count, "開始時は空");
+
+            controller.EndPlayerTurn();
+            AssertEqual(BattlePhase.PlayerTurn, controller.CurrentPhase, "プレイヤーターンに戻る");
+            AssertEqual(1, board.CurrentTurn, "Turn1");
+            AssertEqual(0, controller.LastSpawnedReinforcements.Count, "1回目のターン終了では出現しない");
+            AssertTrue(scheduler.HasPending, "まだ未出現");
+
+            controller.EndPlayerTurn();
+            AssertEqual(2, board.CurrentTurn, "Turn2");
+            AssertEqual(1, controller.LastSpawnedReinforcements.Count, "2回目のターン終了で出現する");
+            var spawned = controller.LastSpawnedReinforcements[0];
+            AssertTrue(board.TryGetEnemyPiece(spawned.position, out var onBoard), "盤面に出現している");
+            AssertEqual(spawned.instanceId, onBoard.instanceId, "盤面の駒のid");
+            AssertEqual(9, onBoard.maxHp, "HP");
+            AssertEqual(4, onBoard.attack, "攻撃力");
+            AssertTrue(!scheduler.HasPending, "全て出現した");
+
+            controller.EndPlayerTurn();
+            AssertEqual(0, controller.LastSpawnedReinforcements.Count, "EndPlayerTurnの冒頭で空になる");
+
+            // 増援なし（Reinforcements=null）の従来の動作
+            var board2 = NewBoardWithKing(20);
+            board2.PlacePiece(Enemy(EnemyArchetype.Scout, 7, 7, 10, 2));
+            var plain = NewController(board2, 3, null);
+            plain.EndPlayerTurn();
+            AssertEqual(BattlePhase.PlayerTurn, plain.CurrentPhase, "増援なしでも通常どおり進む");
+            AssertEqual(0, plain.LastSpawnedReinforcements.Count, "増援なしでは空");
+        }
+
+        private static void K_ControllerDefeat()
+        {
+            // キングに隣接する敵がいて、キングが倒れる
+            var board = NewBoardWithKing(3);
+            board.PlacePiece(Enemy(EnemyArchetype.Scout, 5, 1, 5, 2));
+            var scheduler = new ReinforcementScheduler(new[] { Wave(1, 1) }, 8, 8, 3);
+            var controller = NewController(board, 3, scheduler);
+
+            controller.EndPlayerTurn();
+            AssertEqual(BattlePhase.Defeat, controller.CurrentPhase, "キングが倒れて敗北");
+            AssertEqual(DefeatReason.KingDefeated, controller.DefeatReason, "敗北の理由");
+            AssertEqual(0, controller.LastSpawnedReinforcements.Count, "敗北ではSpawnDueを呼ばない");
+            AssertEqual(1, scheduler.RemainingUnits, "増援は出現していない");
+            AssertEqual(0, board.CurrentTurn, "ターンは進まない");
+        }
+
+        private static void K_ControllerVictory()
+        {
+            // 1. 敵が残っていれば、勝利にならず、増援も取り消されない
+            var board1 = NewBoardWithKing(20);
+            board1.PlacePiece(Player(PieceType.Rook, 3, 3, 10, 3));
+            board1.PlacePiece(Enemy(EnemyArchetype.Scout, 3, 5, 3, 2));
+            board1.PlacePiece(Enemy(EnemyArchetype.Scout, 6, 6, 10, 2));
+            var scheduler1 = new ReinforcementScheduler(new[] { Wave(5, 2) }, 8, 8, 1);
+            var controller1 = NewController(board1, 3, scheduler1);
+
+            AssertEqual(ActionResult.Success, controller1.ExecuteAttack(V(3, 3), V(3, 5), out var outcome1), "攻撃が成功する");
+            AssertTrue(outcome1.targetDefeated, "敵を倒す");
+            AssertEqual(BattlePhase.PlayerTurn, controller1.CurrentPhase, "盤面に敵が残っていれば勝利にならない");
+            AssertTrue(scheduler1.HasPending, "増援は取り消されない");
+            AssertEqual(2, scheduler1.RemainingUnits, "未出現は2体のまま");
+            AssertEqual(1, controller1.DefeatedEnemyCount, "倒した敵は1体");
+
+            // 2. 盤面の敵を全滅させると、未出現の増援は取り消されて勝利になる
+            var board2 = NewBoardWithKing(20);
+            board2.PlacePiece(Player(PieceType.Rook, 3, 3, 10, 3));
+            board2.PlacePiece(Enemy(EnemyArchetype.Scout, 3, 5, 3, 2));
+            var scheduler2 = new ReinforcementScheduler(new[] { Wave(5, 2) }, 8, 8, 1);
+            var controller2 = NewController(board2, 3, scheduler2);
+
+            AssertEqual(ActionResult.Success, controller2.ExecuteAttack(V(3, 3), V(3, 5), out var outcome2), "攻撃が成功する");
+            AssertTrue(outcome2.targetDefeated, "最後の敵を倒す");
+            AssertEqual(BattlePhase.Victory, controller2.CurrentPhase, "全滅で勝利");
+            AssertTrue(!scheduler2.HasPending, "未出現の増援は取り消される");
+            AssertEqual(0, scheduler2.RemainingUnits, "残り0体");
+            AssertTrue(!scheduler2.PeekWarning(board2).HasValue, "予告もなくなる");
+            AssertEqual(1, controller2.DefeatedEnemyCount, "倒した敵は1体");
+            AssertEqual(0, controller2.LootLedger.Collected.Count, "ドロップ生成器なしなら戦利品は0");
+
+            // 3. 増援なし（Reinforcements=null）の従来の勝利
+            var board3 = NewBoardWithKing(20);
+            board3.PlacePiece(Player(PieceType.Rook, 3, 3, 10, 3));
+            board3.PlacePiece(Enemy(EnemyArchetype.Scout, 3, 5, 3, 2));
+            var controller3 = NewController(board3, 3, null);
+            controller3.ExecuteAttack(V(3, 3), V(3, 5), out _);
+            AssertEqual(BattlePhase.Victory, controller3.CurrentPhase, "増援なしでも勝利する");
+            AssertEqual(1, controller3.DefeatedEnemyCount, "倒した敵は1体");
         }
     }
 }

@@ -45,6 +45,43 @@ namespace Chebyss.Battle
 
         [Tooltip("攻撃力の増加量（逃げる敵は対象外）")]
         public int attackIncreaseAmount = 1;
+
+        [Header("増援（戦闘開始後に敵陣へ出現するスカウト）")]
+        [Tooltip("1階の増援の総数")]
+        public int reinforcementBaseCount = 2;
+
+        [Tooltip("この階数ごとに、増援の総数が+1される。0以下なら増えない")]
+        public int reinforcementIncreaseEveryFloors = 3;
+
+        [Tooltip("増援の総数の上限（通常階）")]
+        public int reinforcementMaxCount = 8;
+
+        [Tooltip("ボス階の増援の総数＝通常階の総数にこの割合を掛けて切り上げ（最低1）。通常階の総数が0なら0")]
+        public float bossFloorReinforcementRatio = 0.5f;
+
+        [Tooltip("最初の増援が出現するターン（BoardState.CurrentTurn。1回目のターン終了で1になる）")]
+        public int reinforcementFirstTurn = 4;
+
+        [Tooltip("増援の出現の間隔（ターン数）")]
+        public int reinforcementIntervalTurns = 3;
+
+        [Tooltip("この階以降は、1回の増援で2体が出現する。それ以前は1体")]
+        public int reinforcementTwoPerWaveFromFloor = 8;
+
+        [Tooltip("増援のウェーブ1回ごとの、HPの増加率。k回目（0始まり）のウェーブのHP = max(1, RoundToInt(スカウトのHP × (1 + この値 × k)))")]
+        public float reinforcementHpGrowthPerWave = 0.2f;
+
+        [Tooltip("増援のこのウェーブ数ごとに、攻撃力が増える。0以下なら増えない。k回目の攻撃力 = スカウトの攻撃力 + (k / この値) × 増加量")]
+        public int reinforcementAttackIncreaseEveryWaves = 2;
+
+        [Tooltip("増援の攻撃力の増加量")]
+        public int reinforcementAttackIncreaseAmount = 1;
+
+        [Tooltip("増援のこのウェーブ以降（1始まり）は、倒したときのドロップ品質に加算する。0以下なら加算なし")]
+        public int reinforcementDropTierBonusFromWave = 3;
+
+        [Tooltip("増援のドロップ品質への加算値（最大のドロップ品質は3）")]
+        public int reinforcementDropTierBonus = 1;
     }
 
     /// <summary>
@@ -156,7 +193,66 @@ namespace Chebyss.Battle
                 }
             }
 
-            return new EncounterPlan(floor, spawns);
+            // 増援は、乱数（rng）を消費しない。初期の敵の構成・配置は、増援の有無に関わらず同じseedで変わらない
+            var reinforcementWaves = BuildReinforcementWaves(
+                floor, isBossFloor, settings, scoutHp, baseScoutAttack + attackBonus);
+
+            return new EncounterPlan(floor, spawns, reinforcementWaves);
+        }
+
+        // 増援の計画。総数を求め、1回あたりの体数ずつウェーブに分ける（最後のウェーブは端数）。
+        // 体はすべてスカウトで、HP・攻撃力はその階のスカウトと同じ。
+        private static List<ReinforcementWave> BuildReinforcementWaves(
+            int floor, bool isBossFloor, EncounterGeneratorSettings settings, int scoutHp, int scoutAttack)
+        {
+            var waves = new List<ReinforcementWave>();
+
+            int normalTotal = settings.reinforcementBaseCount;
+            if (settings.reinforcementIncreaseEveryFloors > 0)
+                normalTotal += (floor - 1) / settings.reinforcementIncreaseEveryFloors;
+            normalTotal = Math.Max(0, Math.Min(settings.reinforcementMaxCount, normalTotal));
+
+            int total = normalTotal;
+            if (isBossFloor)
+            {
+                total = normalTotal > 0
+                    ? Math.Max(1, Mathf.CeilToInt(normalTotal * settings.bossFloorReinforcementRatio))
+                    : 0;
+            }
+            if (total <= 0) return waves;
+
+            int perWave = floor >= settings.reinforcementTwoPerWaveFromFloor ? 2 : 1;
+            int remaining = total;
+            int index = 0;
+
+            while (remaining > 0)
+            {
+                int count = Math.Min(perWave, remaining);
+
+                // 後のウェーブほど強くなる（同じウェーブの体は同じ値）。乱数は使わない
+                int waveHp = Math.Max(1, Mathf.RoundToInt(scoutHp * (1f + settings.reinforcementHpGrowthPerWave * index)));
+
+                int waveAttack = scoutAttack;
+                if (settings.reinforcementAttackIncreaseEveryWaves > 0)
+                    waveAttack += (index / settings.reinforcementAttackIncreaseEveryWaves) * settings.reinforcementAttackIncreaseAmount;
+
+                int waveDropBonus = settings.reinforcementDropTierBonusFromWave > 0 &&
+                                    index + 1 >= settings.reinforcementDropTierBonusFromWave
+                    ? settings.reinforcementDropTierBonus
+                    : 0;
+
+                var entries = new List<ReinforcementEntry>(count);
+                for (int i = 0; i < count; i++)
+                    entries.Add(new ReinforcementEntry(EnemyArchetype.Scout, waveHp, waveAttack, waveDropBonus));
+
+                int spawnTurn = settings.reinforcementFirstTurn + index * settings.reinforcementIntervalTurns;
+                waves.Add(new ReinforcementWave(spawnTurn, entries));
+
+                remaining -= count;
+                index++;
+            }
+
+            return waves;
         }
     }
 }

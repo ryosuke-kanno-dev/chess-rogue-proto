@@ -10,6 +10,8 @@ public class RunHudUI : MonoBehaviour
     private TMP_FontAsset font;
     private TextMeshProUGUI floorText;
     private TextMeshProUGUI placementHintText;
+    private TextMeshProUGUI reinforcementText;
+    private string lastReinforcementMessage;
     private bool lastPlacementPhase = true;
     private PieceType? lastSelectedType;
     private bool hintInitialized;
@@ -52,6 +54,46 @@ public class RunHudUI : MonoBehaviour
                 }
             }
         }
+
+        UpdateReinforcementText();
+    }
+
+    // 増援の表示（バトル中で、未出現の増援があるときだけ）。残りターン、または出現予告の体数と、未出現の残り体数を出す。
+    private void UpdateReinforcementText()
+    {
+        if (reinforcementText == null) return;
+
+        string message = null;
+
+        if (!bootstrapper.IsPlacementPhase)
+        {
+            var turnController = bootstrapper.TurnController;
+            var scheduler = turnController != null ? turnController.Reinforcements : null;
+            var board = bootstrapper.Board;
+
+            if (scheduler != null && scheduler.HasPending && board != null)
+            {
+                int turnsLeft = scheduler.NextSpawnTurn - board.CurrentTurn;
+                int remaining = scheduler.RemainingUnits;
+                if (turnsLeft >= 2)
+                {
+                    message = $"増援まで {turnsLeft}ターン　残り{remaining}体";
+                }
+                else if (turnsLeft == 1)
+                {
+                    var warning = scheduler.PeekWarning(board);
+                    message = warning.HasValue
+                        ? $"<color=#FF8040>次のターンに増援 {warning.Value.cells.Count}体が出現！</color>　残り{remaining}体"
+                        : $"<color=#FF8040>次のターンに増援が出現！</color>　残り{remaining}体";
+                }
+            }
+        }
+
+        if (message == lastReinforcementMessage) return;
+        lastReinforcementMessage = message;
+
+        reinforcementText.gameObject.SetActive(message != null);
+        if (message != null) reinforcementText.text = message;
     }
 
     private void OnKeyBindingsChanged()
@@ -147,6 +189,27 @@ public class RunHudUI : MonoBehaviour
 
         lastPlacementPhase = bootstrapper.IsPlacementPhase;
         hintObject.SetActive(lastPlacementPhase);
+
+        // 増援の表示（FloorTextの下。配置フェーズの案内と同じ位置だが、配置フェーズ中は表示しないため重ならない）
+        var reinforcementObject = new GameObject("ReinforcementText", typeof(RectTransform));
+        reinforcementObject.transform.SetParent(canvasObject.transform, false);
+
+        var reinforcementRect = reinforcementObject.GetComponent<RectTransform>();
+        reinforcementRect.anchorMin = new Vector2(0f, 1f);
+        reinforcementRect.anchorMax = new Vector2(0f, 1f);
+        reinforcementRect.pivot = new Vector2(0f, 1f);
+        reinforcementRect.anchoredPosition = new Vector2(24f, -135f);
+        reinforcementRect.sizeDelta = new Vector2(900f, 44f);
+
+        reinforcementText = reinforcementObject.AddComponent<TextMeshProUGUI>();
+        if (font != null) reinforcementText.font = font;
+        reinforcementText.richText = true;
+        reinforcementText.fontSize = 28f;
+        reinforcementText.fontStyle = FontStyles.Bold;
+        reinforcementText.alignment = TextAlignmentOptions.TopLeft;
+        reinforcementText.color = new Color(1f, 0.9f, 0.7f);
+        reinforcementText.raycastTarget = false;
+        reinforcementObject.SetActive(false);
     }
 
     private void Refresh()
