@@ -6,8 +6,9 @@ namespace Chebyss.Battle
 {
     /// <summary>
     /// シーン再読み込み（階の切り替え）をまたいで維持する、ラン全体の状態。
-    /// 未装備の所持品・各駒の装備スロット・現在の階・次の階の敵計画を保持する。
+    /// 未装備の所持品・駒の名簿（装備スロット・経験値・倒れているか・前回の配置）・現在の階・次の階の敵計画を保持する。
     /// 装備スロットの変更は必ずこのクラスのメソッド経由で行う（所持品との整合性を保つため）。
+    /// 駒は1体ごとにRosterPiece（rosterId）で管理する。
     /// </summary>
     public static class RunState
     {
@@ -27,44 +28,21 @@ namespace Chebyss.Battle
         public static int ItemsCollected { get; private set; }
         public static int PiecesLost { get; private set; }
 
-        // ポーンの成長（ラン全体で持ち越す）。PawnRank：1=★1、2=★2
-        public static int PawnXp { get; private set; }
-        public static int PawnRank { get; private set; } = 1;
-
         // スキルポイントと取得済みスキル
         public static int SkillPoints { get; private set; }
         public static IReadOnlyCollection<string> OwnedSkills => ownedSkills;
 
-        public static void SetPawnGrowth(int xp, int rank)
-        {
-            PawnXp = Mathf.Max(0, xp);
-            PawnRank = Mathf.Clamp(rank, 1, 2);
-        }
+        // 駒の名簿（死亡中の駒を含む。名簿の順）
+        private static readonly List<RosterPiece> roster = new List<RosterPiece>();
+        private static int nextRosterId = 1;
 
-        // 1階の勝利を記録する（バトルごとに1回だけ呼ぶ）
-        public static void RecordVictory(int enemiesDefeated, int itemsCollected, int piecesLost)
-        {
-            FloorsCleared++;
-            EnemiesDefeated += enemiesDefeated;
-            ItemsCollected += itemsCollected;
-            PiecesLost += piecesLost;
-        }
+        public static IReadOnlyList<RosterPiece> Roster => roster;
 
-        private static readonly PieceType[] EquippableTypes =
-        {
-            PieceType.Knight, PieceType.Rook, PieceType.Bishop, PieceType.Pawn
-        };
-
-        private static readonly Dictionary<PieceType, EquipmentInstance[]> slots = new();
-
-        // 倒れた駒（墓地）。墓地の駒は次のバトルに出られず、装備もできない。
-        private static readonly HashSet<PieceType> deadPieces = new();
+        // InitializeRosterが呼ばれたか（Reset()でfalseに戻る）
+        public static bool RosterInitialized { get; private set; }
 
         // キングのスキル（ラン全体で持ち越す）
-        private static readonly HashSet<string> ownedSkills = new();
-
-        // 前回のバトルの駒種ごとの配置マス（次のバトルの自動配置に使う）
-        private static readonly Dictionary<PieceType, Vector2Int> lastPlacement = new();
+        private static readonly HashSet<string> ownedSkills = new HashSet<string>();
 
         static RunState()
         {
@@ -81,11 +59,9 @@ namespace Chebyss.Battle
         public static void Reset()
         {
             Inventory = new PlayerInventory();
-            slots.Clear();
-            deadPieces.Clear();
-            lastPlacement.Clear();
-            foreach (var type in EquippableTypes)
-                slots[type] = new EquipmentInstance[SlotsPerPiece];
+            roster.Clear();
+            nextRosterId = 1;
+            RosterInitialized = false;
 
             CurrentFloor = 1;
             NextEncounter = null;
@@ -96,26 +72,112 @@ namespace Chebyss.Battle
             ItemsCollected = 0;
             PiecesLost = 0;
 
-            PawnXp = 0;
-            PawnRank = 1;
-
             SkillPoints = 0;
             ownedSkills.Clear();
         }
 
-        // 前回の配置を置き換える
-        public static void SavePlacement(IEnumerable<KeyValuePair<PieceType, Vector2Int>> placement)
+        // 1階の勝利を記録する（バトルごとに1回だけ呼ぶ）
+        public static void RecordVictory(int enemiesDefeated, int itemsCollected, int piecesLost)
         {
-            lastPlacement.Clear();
+            FloorsCleared++;
+            EnemiesDefeated += enemiesDefeated;
+            ItemsCollected += itemsCollected;
+            PiecesLost += piecesLost;
+        }
+
+        // ---- 名簿 ----
+
+        private static bool IsRosterType(PieceType type)
+        {
+            return type == PieceType.Knight || type == PieceType.Rook ||
+                   type == PieceType.Bishop || type == PieceType.Pawn ||
+                   type == PieceType.Queen;
+        }
+
+        // 名簿を作り直す（IDは1から振り直す）。対象はKnight・Rook・Bishop・Pawn・Queenのみ。それ以外の種類は無視する。
+        public static void InitializeRoster(IEnumerable<PieceType> types)
+        {
+            roster.Clear();
+            nextRosterId = 1;
+
+            if (types != null)
+            {
+                foreach (var type in types)
+                {
+                    if (!IsRosterType(type))
+                    {
+                        Debug.LogWarning($"[RunState] 名簿に入れられない駒種です（{type}）。無視します。");
+                        continue;
+                    }
+
+                    roster.Add(new RosterPiece(nextRosterId++, type));
+                }
+            }
+
+            RosterInitialized = true;
+        }
+
+        // 名簿に駒を1体追加する。対象外の種類ならnull。
+        public static RosterPiece AddToRoster(PieceType type)
+        {
+            if (!IsRosterType(type))
+            {
+                Debug.LogWarning($"[RunState] 名簿に入れられない駒種です（{type}）。");
+                return null;
+            }
+
+            var piece = new RosterPiece(nextRosterId++, type);
+            roster.Add(piece);
+            return piece;
+        }
+
+        public static bool TryGetRosterPiece(int id, out RosterPiece piece)
+        {
+            foreach (var candidate in roster)
+            {
+                if (candidate.id == id)
+                {
+                    piece = candidate;
+                    return true;
+                }
+            }
+
+            piece = null;
+            return false;
+        }
+
+        // 駒の経験値とランクを記録する（xpは0以上、rankは1〜2に丸める）
+        public static void SetPieceGrowth(int rosterId, int xp, int rank)
+        {
+            if (!TryGetRosterPiece(rosterId, out var piece)) return;
+
+            piece.xp = Mathf.Max(0, xp);
+            piece.rank = Mathf.Clamp(rank, 1, 2);
+        }
+
+        // 前回のバトルの配置（rosterId→マス）で、記憶を置き換える
+        public static void SavePlacement(IEnumerable<KeyValuePair<int, Vector2Int>> placement)
+        {
+            foreach (var piece in roster) piece.lastPlacement = null;
             if (placement == null) return;
 
             foreach (var kvp in placement)
-                lastPlacement[kvp.Key] = kvp.Value;
+            {
+                if (TryGetRosterPiece(kvp.Key, out var piece))
+                    piece.lastPlacement = kvp.Value;
+            }
         }
 
-        public static bool TryGetLastPlacement(PieceType type, out Vector2Int pos)
+        public static bool TryGetLastPlacement(int rosterId, out Vector2Int pos)
         {
-            return lastPlacement.TryGetValue(type, out pos);
+            if (TryGetRosterPiece(rosterId, out var piece) && piece.lastPlacement.HasValue)
+            {
+                pos = piece.lastPlacement.Value;
+                return true;
+            }
+
+            pos = default;
+            return false;
         }
 
         // ---- キングのスキル ----
@@ -178,82 +240,80 @@ namespace Chebyss.Battle
 
         public static int GetSkillDropQualityBonus() => HasSkill("quality_1") ? 1 : 0;
 
-        public static bool IsPieceDead(PieceType type) => deadPieces.Contains(type);
+        // ---- 駒の墓地・蘇生・装備 ----
 
-        public static IReadOnlyCollection<PieceType> DeadPieces =>
-            new ReadOnlyCollection<PieceType>(new List<PieceType>(deadPieces));
+        public static bool IsPieceDead(int rosterId)
+        {
+            return TryGetRosterPiece(rosterId, out var piece) && piece.isDead;
+        }
 
         // 駒を墓地へ送る。そのスロットの装備は全て所持品へ戻る。
-        // 対象外の駒種、または既に墓地にいる場合は何もしない。
-        public static void MarkPieceDead(PieceType type)
+        // 名簿に無い、または既に墓地にいる場合は何もしない。
+        public static void MarkPieceDead(int rosterId)
         {
-            if (!slots.TryGetValue(type, out var array)) return;
-            if (deadPieces.Contains(type)) return;
+            if (!TryGetRosterPiece(rosterId, out var piece)) return;
+            if (piece.isDead) return;
 
-            for (int i = 0; i < array.Length; i++)
+            for (int i = 0; i < piece.slots.Length; i++)
             {
-                if (array[i] == null) continue;
-                Inventory.Add(array[i]);
-                array[i] = null;
+                if (piece.slots[i] == null) continue;
+                Inventory.Add(piece.slots[i]);
+                piece.slots[i] = null;
             }
 
-            deadPieces.Add(type);
+            piece.isDead = true;
         }
 
         // 墓地の駒を、所持品の装備1つを消費して蘇生する。蘇生した駒の装備スロットは空のまま。
-        public static bool TryRevive(PieceType type, EquipmentInstance sacrifice)
+        public static bool TryRevive(int rosterId, EquipmentInstance sacrifice)
         {
-            if (!deadPieces.Contains(type)) return false;
+            if (!TryGetRosterPiece(rosterId, out var piece)) return false;
+            if (!piece.isDead) return false;
             if (sacrifice == null || !Inventory.Contains(sacrifice)) return false;
 
             Inventory.Remove(sacrifice); // 消費（所持品へ戻さない）
-            deadPieces.Remove(type);
+            piece.isDead = false;
             return true;
         }
 
-        public static IReadOnlyList<EquipmentInstance> GetEquipped(PieceType type)
+        public static IReadOnlyList<EquipmentInstance> GetEquipped(int rosterId)
         {
-            if (!slots.TryGetValue(type, out var array))
+            if (!TryGetRosterPiece(rosterId, out var piece))
                 return new ReadOnlyCollection<EquipmentInstance>(new EquipmentInstance[0]);
 
-            return new ReadOnlyCollection<EquipmentInstance>(array);
+            return new ReadOnlyCollection<EquipmentInstance>(piece.slots);
         }
 
         // 所持品のitemだけを装備できる。スロットが埋まっていた場合は入れ替え（元の装備は所持品へ戻る）。
-        public static bool TryEquip(PieceType type, int slotIndex, EquipmentInstance item)
+        public static bool TryEquip(int rosterId, int slotIndex, EquipmentInstance item)
         {
-            if (deadPieces.Contains(type)) return false;
-            if (!TryGetSlots(type, slotIndex, out var array)) return false;
+            if (!TryGetRosterPiece(rosterId, out var piece)) return false;
+            if (piece.isDead) return false;
+            if (slotIndex < 0 || slotIndex >= piece.slots.Length) return false;
             if (item == null || !Inventory.Contains(item)) return false;
 
-            var previous = array[slotIndex];
+            var previous = piece.slots[slotIndex];
 
             Inventory.Remove(item);
-            array[slotIndex] = item;
+            piece.slots[slotIndex] = item;
 
             if (previous != null) Inventory.Add(previous);
             return true;
         }
 
         // 外した装備は所持品へ戻る。空きスロットならfalse。
-        public static bool Unequip(PieceType type, int slotIndex)
+        public static bool Unequip(int rosterId, int slotIndex)
         {
-            if (deadPieces.Contains(type)) return false;
-            if (!TryGetSlots(type, slotIndex, out var array)) return false;
+            if (!TryGetRosterPiece(rosterId, out var piece)) return false;
+            if (piece.isDead) return false;
+            if (slotIndex < 0 || slotIndex >= piece.slots.Length) return false;
 
-            var item = array[slotIndex];
+            var item = piece.slots[slotIndex];
             if (item == null) return false;
 
-            array[slotIndex] = null;
+            piece.slots[slotIndex] = null;
             Inventory.Add(item);
             return true;
-        }
-
-        private static bool TryGetSlots(PieceType type, int slotIndex, out EquipmentInstance[] array)
-        {
-            array = null;
-            if (!slots.TryGetValue(type, out array)) return false;
-            return slotIndex >= 0 && slotIndex < array.Length;
         }
     }
 }

@@ -114,7 +114,7 @@ public class KeyboardCursorController : MonoBehaviour
             // 駒が未選択なら、非表示からの最初のTabでも最初の駒を選択する。
             // 選択中なら、非表示からの最初のTabはカーソルを表示するだけにする。
             var placementInput = bootstrapper.PlacementInput;
-            bool hasSelection = placementInput != null && placementInput.SelectedType.HasValue;
+            bool hasSelection = placementInput != null && placementInput.SelectedInstanceId.HasValue;
             bool tabForPlacement = tab && (wasActive || !hasSelection);
 
             HandlePlacementInput(confirm && wasActive, cancel, tabForPlacement, backward, space);
@@ -183,18 +183,18 @@ public class KeyboardCursorController : MonoBehaviour
 
         if (confirm)
         {
-            if (placementInput.SelectedType.HasValue &&
+            if (placementInput.SelectedInstanceId.HasValue &&
                 bootstrapper.Placement.IsInDeploymentZone(Cell) && !bootstrapper.Board.IsOccupied(Cell))
             {
                 // 空きマスなら、選択中の駒をここに置く
-                var type = placementInput.SelectedType.Value;
+                var type = placementInput.SelectedInstanceId.Value;
                 if (bootstrapper.TryGetDraggable(type, out var draggable) && draggable.PlaceAt(Cell))
                     placementInput.Deselect();
             }
-            else if (TryGetRosterTypeAt(Cell, out var typeAtCell))
+            else if (TryGetRosterInstanceAt(Cell, out var instanceAtCell))
             {
                 // 名簿の駒がいるマスなら、その駒を選択する
-                placementInput.Select(typeAtCell);
+                placementInput.Select(instanceAtCell);
             }
         }
 
@@ -207,14 +207,14 @@ public class KeyboardCursorController : MonoBehaviour
     // 名簿の駒を順に選択する。選択した駒が配置済みなら、カーソルをその駒のマスへ移す。
     private void CycleSelectedPiece(PlacementInputController placementInput, bool backward)
     {
-        var roster = bootstrapper.RosterTypes;
+        var roster = bootstrapper.RosterInstanceIds;
         if (roster.Count == 0) return;
 
         int index = -1;
-        if (placementInput.SelectedType.HasValue)
+        if (placementInput.SelectedInstanceId.HasValue)
         {
             for (int i = 0; i < roster.Count; i++)
-                if (roster[i] == placementInput.SelectedType.Value) { index = i; break; }
+                if (roster[i] == placementInput.SelectedInstanceId.Value) { index = i; break; }
         }
 
         int next;
@@ -231,14 +231,14 @@ public class KeyboardCursorController : MonoBehaviour
         }
     }
 
-    private bool TryFindPlacedCell(PieceType type, out Vector2Int cell)
+    private bool TryFindPlacedCell(int instanceId, out Vector2Int cell)
     {
         cell = default;
         var board = bootstrapper.Board;
 
         foreach (var pos in board.GetAllPlayerPiecePositionsOrdered())
         {
-            if (board.TryGetPlayerPiece(pos, out var piece) && piece.pieceType == type)
+            if (board.TryGetPlayerPiece(pos, out var piece) && piece.instanceId == instanceId)
             {
                 cell = pos;
                 return true;
@@ -247,16 +247,17 @@ public class KeyboardCursorController : MonoBehaviour
         return false;
     }
 
-    private bool TryGetRosterTypeAt(Vector2Int cell, out PieceType type)
+    // カーソルのマスにいる駒が、名簿の駒（instanceIdが名簿に含まれる）ならそのinstanceIdを返す
+    private bool TryGetRosterInstanceAt(Vector2Int cell, out int instanceId)
     {
-        type = default;
+        instanceId = default;
         if (!bootstrapper.Board.TryGetPlayerPiece(cell, out var piece)) return false;
 
-        foreach (var rosterType in bootstrapper.RosterTypes)
+        foreach (var rosterInstanceId in bootstrapper.RosterInstanceIds)
         {
-            if (rosterType == piece.pieceType)
+            if (rosterInstanceId == piece.instanceId)
             {
-                type = rosterType;
+                instanceId = rosterInstanceId;
                 return true;
             }
         }
@@ -267,13 +268,13 @@ public class KeyboardCursorController : MonoBehaviour
     private void UpdatePlacementPreview()
     {
         var placementInput = bootstrapper.PlacementInput;
-        if (preview == null || placementInput == null || !IsActive || !placementInput.SelectedType.HasValue)
+        if (preview == null || placementInput == null || !IsActive || !placementInput.SelectedInstanceId.HasValue)
         {
             ClearOwnPreview();
             return;
         }
 
-        preview.ShowFor(placementInput.SelectedType.Value, Cell);
+        preview.ShowFor(placementInput.SelectedInstanceId.Value, Cell);
         isShowingPreview = true;
     }
 
@@ -422,8 +423,8 @@ public class KeyboardCursorController : MonoBehaviour
         if (bootstrapper.IsPlacementPhase)
         {
             var placementInput = bootstrapper.PlacementInput;
-            if (placementInput != null && placementInput.SelectedType.HasValue &&
-                TryFindPlacedCell(placementInput.SelectedType.Value, out var placedCell))
+            if (placementInput != null && placementInput.SelectedInstanceId.HasValue &&
+                TryFindPlacedCell(placementInput.SelectedInstanceId.Value, out var placedCell))
             {
                 Cell = placedCell;
             }

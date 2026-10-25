@@ -36,6 +36,8 @@ namespace Chebyss.Battle
                     return string.IsNullOrEmpty(rank) ? "ボス" : rank;
                 case EnemyArchetype.Scout:     return "スカウト";
                 case EnemyArchetype.Retreater: return "逃げる敵";
+                case EnemyArchetype.Assault:   return "突撃兵";
+                case EnemyArchetype.Archer:    return "弓兵";
                 default:                       return archetype.ToString();
             }
         }

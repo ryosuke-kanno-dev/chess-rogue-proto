@@ -13,7 +13,7 @@ public class RunHudUI : MonoBehaviour
     private TextMeshProUGUI reinforcementText;
     private string lastReinforcementMessage;
     private bool lastPlacementPhase = true;
-    private PieceType? lastSelectedType;
+    private int? lastSelectedInstanceId;
     private bool hintInitialized;
     private int lastShownFloor = -1;
 
@@ -45,11 +45,11 @@ public class RunHudUI : MonoBehaviour
 
             if (phase)
             {
-                var selected = GetSelectedType();
-                if (!hintInitialized || selected != lastSelectedType)
+                var selected = GetSelectedInstanceId();
+                if (!hintInitialized || selected != lastSelectedInstanceId)
                 {
                     hintInitialized = true;
-                    lastSelectedType = selected;
+                    lastSelectedInstanceId = selected;
                     placementHintText.text = BuildHintText(selected);
                 }
             }
@@ -106,30 +106,18 @@ public class RunHudUI : MonoBehaviour
         KeyBindings.Changed -= OnKeyBindingsChanged;
     }
 
-    private PieceType? GetSelectedType()
+    private int? GetSelectedInstanceId()
     {
         var input = bootstrapper.PlacementInput;
-        return input != null ? input.SelectedType : null;
+        return input != null ? input.SelectedInstanceId : null;
     }
 
-    private static string BuildHintText(PieceType? selected)
+    private string BuildHintText(int? selected)
     {
         if (!selected.HasValue)
             return $"配置フェーズ：駒をドラッグ、または駒をクリックしてからマスをクリックして配置　／　準備ができたら「配置完了」を押す　／ キーボード：{KeyBindings.GetLabel(GameAction.NextPiece)} で駒を選ぶ";
 
-        return $"{GetPieceName(selected.Value)}を選択中：置きたいマスをクリック、または {KeyBindings.GetMoveLabel()} でカーソルを動かして {KeyBindings.GetLabel(GameAction.Confirm)}（右クリック／{KeyBindings.GetLabel(GameAction.Cancel)} で選択解除）";
-    }
-
-    private static string GetPieceName(PieceType type)
-    {
-        switch (type)
-        {
-            case PieceType.Knight: return "ナイト";
-            case PieceType.Rook:   return "ルーク";
-            case PieceType.Bishop: return "ビショップ";
-            case PieceType.Pawn:   return "ポーン";
-            default:               return type.ToString();
-        }
+        return $"{bootstrapper.GetRosterDisplayName(selected.Value)}を選択中：置きたいマスをクリック、または {KeyBindings.GetMoveLabel()} でカーソルを動かして {KeyBindings.GetLabel(GameAction.Confirm)}（右クリック／{KeyBindings.GetLabel(GameAction.Cancel)} で選択解除）";
     }
 
     private void BuildUI()
@@ -183,9 +171,9 @@ public class RunHudUI : MonoBehaviour
         placementHintText.alignment = TextAlignmentOptions.TopLeft;
         placementHintText.color = new Color(0.85f, 0.9f, 1f);
         placementHintText.raycastTarget = false;
-        placementHintText.text = BuildHintText(GetSelectedType());
+        placementHintText.text = BuildHintText(GetSelectedInstanceId());
         hintInitialized = true;
-        lastSelectedType = GetSelectedType();
+        lastSelectedInstanceId = GetSelectedInstanceId();
 
         lastPlacementPhase = bootstrapper.IsPlacementPhase;
         hintObject.SetActive(lastPlacementPhase);

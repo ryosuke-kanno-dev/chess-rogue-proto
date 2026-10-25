@@ -12,10 +12,9 @@ using Chebyss.Battle;
 // 状態（所持品・装備）はRunStateが唯一の真実で、このクラスは表示と操作の橋渡しのみを行う。
 public class LoadoutPanelUI : MonoBehaviour
 {
-    private static readonly PieceType[] PieceOrder =
-    {
-        PieceType.Knight, PieceType.Rook, PieceType.Bishop, PieceType.Pawn
-    };
+    // 駒の行の高さ（固定）と間隔。名簿が4体のときに、従来の4行（1行216の枠から上下6を引いた高さ）と同じ見た目になる値
+    private const float PieceRowHeight = 204f;
+    private const float PieceRowSpacing = 12f;
 
     private static readonly Color PanelColor = new Color(0.10f, 0.10f, 0.14f, 1f);
     private static readonly Color ButtonColor = new Color(0.20f, 0.20f, 0.28f, 1f);
@@ -43,10 +42,20 @@ public class LoadoutPanelUI : MonoBehaviour
     private TextMeshProUGUI[,] mapLabels;
     private GameObject mapLockedOverlay;
 
-    private readonly Dictionary<PieceType, TextMeshProUGUI> statTexts = new();
-    private readonly Dictionary<PieceType, SlotView[]> slotViews = new();
-    private readonly Dictionary<PieceType, TextMeshProUGUI> pieceLabels = new();
-    private readonly Dictionary<PieceType, GameObject> reviveButtons = new();
+    // 名簿の駒1体ぶんの行（名簿の順。死亡中の駒も含む）
+    private class PieceRow
+    {
+        public int rosterId;
+        public GameObject root;
+        public TextMeshProUGUI label;
+        public TextMeshProUGUI stat;
+        public SlotView[] slots;
+        public GameObject reviveButton;
+    }
+
+    private readonly List<PieceRow> pieceRows = new();
+    private RectTransform pieceContent;
+    private ScrollRect pieceScroll;
     private TextMeshProUGUI messageText;
 
     // キーボード操作用
@@ -74,7 +83,7 @@ public class LoadoutPanelUI : MonoBehaviour
     }
 
     // 今回の戦利品を「NEW」として先頭に並べ、画面を開く
-    public void Open(IReadOnlyList<EquipmentInstance> newItems, IReadOnlyList<PieceType> casualties)
+    public void Open(IReadOnlyList<EquipmentInstance> newItems, IReadOnlyList<int> casualtyRosterIds)
     {
         newItemIds.Clear();
         if (newItems != null)
@@ -88,10 +97,11 @@ public class LoadoutPanelUI : MonoBehaviour
 
         // このバトルで倒れた駒があれば知らせる（装備は既に所持品へ戻っている）
         string message = "";
-        if (casualties != null && casualties.Count > 0)
+        if (casualtyRosterIds != null && casualtyRosterIds.Count > 0)
         {
             var names = new List<string>();
-            foreach (var type in casualties) names.Add(GetPieceDisplayName(type));
+            foreach (var rosterId in casualtyRosterIds)
+                names.Add(RunState.TryGetRosterPiece(rosterId, out var casualty) ? RosterNames.GetDisplayName(casualty) : "？");
             message = $"倒れた駒: {string.Join("、", names)}（装備は所持品に戻りました）";
         }
 
@@ -168,57 +178,132 @@ public class LoadoutPanelUI : MonoBehaviour
         canvasObject.SetActive(false);
     }
 
+    // 駒の一覧：名簿の数だけの行を、縦スクロールできる領域に入れる（所持品の一覧と同じ作り方）。
+    // 行そのものはRefreshで作り足す／破棄する（SyncPieceRows）。
     private void BuildPieceColumn(RectTransform root)
     {
         var column = CreateRect("PieceColumn", root);
         Stretch(column, new Vector2(0.02f, 0.10f), new Vector2(0.50f, 0.90f));
+        var scroll = column.gameObject.AddComponent<ScrollRect>();
 
-        for (int i = 0; i < PieceOrder.Length; i++)
+        var viewport = CreateRect("Viewport", column);
+        Stretch(viewport, Vector2.zero, Vector2.one);
+        viewport.gameObject.AddComponent<RectMask2D>();
+        var viewportImage = viewport.gameObject.AddComponent<Image>();
+        viewportImage.color = new Color(0f, 0f, 0f, 0.01f); // ドラッグスクロールを受けるための透明な当たり判定
+
+        var content = CreateRect("Content", viewport);
+        content.anchorMin = new Vector2(0f, 1f);
+        content.anchorMax = new Vector2(1f, 1f);
+        content.pivot = new Vector2(0.5f, 1f);
+        content.sizeDelta = Vector2.zero;
+        content.anchoredPosition = Vector2.zero;
+
+        var layout = content.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(0, 0, 6, 6);
+        layout.spacing = PieceRowSpacing;
+        layout.childAlignment = TextAnchor.UpperCenter;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+
+        var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
+        fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+
+        scroll.viewport = viewport;
+        scroll.content = content;
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.scrollSensitivity = 40f;
+
+        pieceContent = content;
+        pieceScroll = scroll;
+    }
+
+    // 名簿の数に合わせて、行を作り足す／余分な行を破棄する（名簿の順が変わっていた場合は、その行以降を作り直す）
+    private void SyncPieceRows()
+    {
+        var roster = RunState.Roster;
+
+        for (int i = 0; i < pieceRows.Count && i < roster.Count; i++)
         {
-            var type = PieceOrder[i];
+            if (pieceRows[i].rosterId == roster[i].id) continue;
 
-            var row = CreateRect($"PieceRow_{type}", column);
-            Stretch(row, new Vector2(0f, 1f - (i + 1) / 4f), new Vector2(1f, 1f - i / 4f));
-            row.offsetMin = new Vector2(0f, 6f);
-            row.offsetMax = new Vector2(0f, -6f);
-            row.gameObject.AddComponent<Image>().color = PanelColor;
-
-            // 「ビショップ」が1行に収まるよう、自動サイズ（最小18）＋<nobr>で折り返しを禁止する
-            var label = CreateText($"PieceLabel_{type}", row, $"<nobr>{GetPieceDisplayName(type)}</nobr>", 30f, TextAlignmentOptions.Center, Color.white, true);
-            label.fontSizeMin = 18f;
-            Stretch(label.rectTransform, new Vector2(0f, 0f), new Vector2(0.15f, 1f));
-            pieceLabels[type] = label;
-
-            var stat = CreateText($"StatText_{type}", row, "", 21f, TextAlignmentOptions.MidlineLeft, Color.white, true);
-            Stretch(stat.rectTransform, new Vector2(0.15f, 0.68f), new Vector2(0.99f, 1f));
-            statTexts[type] = stat;
-
-            var views = new SlotView[RunState.SlotsPerPiece];
-            for (int s = 0; s < RunState.SlotsPerPiece; s++)
-            {
-                float x0 = 0.15f + s * 0.29f;
-                var button = CreateButton($"Slot_{type}_{s}", row, out var slotLabel, out var slotImage, EmptySlotColor, 20f);
-                Stretch(button.GetComponent<RectTransform>(), new Vector2(x0, 0.04f), new Vector2(x0 + 0.27f, 0.66f));
-
-                var capturedType = type;
-                int capturedIndex = s;
-                button.onClick.AddListener(() => OnSlotClicked(capturedType, capturedIndex));
-
-                views[s] = new SlotView { image = slotImage, label = slotLabel };
-            }
-            slotViews[type] = views;
-
-            // 墓地の駒の行では、スロットの代わりにこのボタンを表示する
-            var reviveButton = CreateButton($"ReviveButton_{type}", row, out var reviveLabel, out _, ReviveButtonColor, 24f);
-            Stretch(reviveButton.GetComponent<RectTransform>(), new Vector2(0.15f, 0.06f), new Vector2(0.99f, 0.64f));
-            reviveLabel.text = "蘇生（装備を1つ消費）";
-            reviveLabel.alignment = TextAlignmentOptions.Center;
-
-            var reviveType = type;
-            reviveButton.onClick.AddListener(() => OnReviveClicked(reviveType));
-            reviveButton.gameObject.SetActive(false);
-            reviveButtons[type] = reviveButton.gameObject;
+            DestroyPieceRowsFrom(i);
+            break;
         }
+
+        if (pieceRows.Count > roster.Count) DestroyPieceRowsFrom(roster.Count);
+
+        while (pieceRows.Count < roster.Count)
+            pieceRows.Add(CreatePieceRow(roster[pieceRows.Count]));
+    }
+
+    private void DestroyPieceRowsFrom(int index)
+    {
+        for (int i = pieceRows.Count - 1; i >= index; i--)
+        {
+            var go = pieceRows[i].root;
+            if (go != null)
+            {
+                go.SetActive(false); // Destroyは遅延されるため、レイアウトに二重に数えられないよう先に無効化する
+                Destroy(go);
+            }
+            pieceRows.RemoveAt(i);
+        }
+    }
+
+    private PieceRow CreatePieceRow(RosterPiece piece)
+    {
+        var type = piece.type;
+        int rosterId = piece.id;
+
+        var row = CreateRect($"PieceRow_{rosterId}", pieceContent);
+        row.gameObject.AddComponent<Image>().color = PanelColor;
+        AddLayoutHeight(row.gameObject, PieceRowHeight);
+
+        // 「ビショップ」が1行に収まるよう、自動サイズ（最小18）＋<nobr>で折り返しを禁止する
+        var label = CreateText($"PieceLabel_{rosterId}", row, $"<nobr>{RosterNames.GetDisplayName(piece)}</nobr>", 30f, TextAlignmentOptions.Center, Color.white, true);
+        label.fontSizeMin = 18f;
+        Stretch(label.rectTransform, new Vector2(0f, 0f), new Vector2(0.15f, 1f));
+
+        var stat = CreateText($"StatText_{rosterId}", row, "", 21f, TextAlignmentOptions.MidlineLeft, Color.white, true);
+        Stretch(stat.rectTransform, new Vector2(0.15f, 0.68f), new Vector2(0.99f, 1f));
+
+        var views = new SlotView[RunState.SlotsPerPiece];
+        for (int s = 0; s < RunState.SlotsPerPiece; s++)
+        {
+            float x0 = 0.15f + s * 0.29f;
+            var button = CreateButton($"Slot_{rosterId}_{s}", row, out var slotLabel, out var slotImage, EmptySlotColor, 20f);
+            Stretch(button.GetComponent<RectTransform>(), new Vector2(x0, 0.04f), new Vector2(x0 + 0.27f, 0.66f));
+
+            int capturedIndex = s;
+            button.onClick.AddListener(() => OnSlotClicked(rosterId, capturedIndex));
+
+            views[s] = new SlotView { image = slotImage, label = slotLabel };
+        }
+
+        // 墓地の駒の行では、スロットの代わりにこのボタンを表示する
+        var reviveButton = CreateButton($"ReviveButton_{rosterId}", row, out var reviveLabel, out _, ReviveButtonColor, 24f);
+        Stretch(reviveButton.GetComponent<RectTransform>(), new Vector2(0.15f, 0.06f), new Vector2(0.99f, 0.64f));
+        reviveLabel.text = "蘇生（装備を1つ消費）";
+        reviveLabel.alignment = TextAlignmentOptions.Center;
+
+        reviveButton.onClick.AddListener(() => OnReviveClicked(rosterId));
+        reviveButton.gameObject.SetActive(false);
+
+        return new PieceRow
+        {
+            rosterId = rosterId,
+            root = row.gameObject,
+            label = label,
+            stat = stat,
+            slots = views,
+            reviveButton = reviveButton.gameObject
+        };
     }
 
     private void BuildInventoryPanel(RectTransform root)
@@ -339,7 +424,7 @@ public class LoadoutPanelUI : MonoBehaviour
         Stretch(overlayText.rectTransform, Vector2.zero, Vector2.one);
         mapLockedOverlay = overlay.gameObject;
 
-        var legend = CreateText("NextFloorMapLegend", panel, "ボ=ボス ス=スカウト 逃=逃げる敵 王=キング", 14f,
+        var legend = CreateText("NextFloorMapLegend", panel, "ボ=ボス ス=スカウト 逃=逃げる敵 突=突撃兵 弓=弓兵 王=キング", 14f,
             TextAlignmentOptions.Center, new Color(0.7f, 0.7f, 0.8f), true);
         Stretch(legend.rectTransform, new Vector2(0.70f, 0.01f), new Vector2(0.99f, 0.15f));
     }
@@ -389,6 +474,8 @@ public class LoadoutPanelUI : MonoBehaviour
                         case EnemyArchetype.Boss:      color = new Color(0.85f, 0.2f, 0.2f);  text = "ボ"; break;
                         case EnemyArchetype.Scout:     color = new Color(0.9f, 0.55f, 0.15f); text = "ス"; break;
                         case EnemyArchetype.Retreater: color = new Color(0.9f, 0.85f, 0.2f);  text = "逃"; break;
+                        case EnemyArchetype.Assault:   color = new Color(0.9f, 0.4f, 0.15f);  text = "突"; break;
+                        case EnemyArchetype.Archer:    color = new Color(0.6f, 0.3f, 0.75f);  text = "弓"; break;
                     }
                     textColor = archetype == EnemyArchetype.Retreater ? new Color(0.1f, 0.1f, 0.1f) : Color.white;
                 }
@@ -435,7 +522,7 @@ public class LoadoutPanelUI : MonoBehaviour
         if (skillTreeOpen || BattleSettingsPanelUI.IsOpen) return;
 
         EnsureKeyboardSelection();
-        EnsureSelectedInventoryItemVisible();
+        EnsureSelectedVisible();
 
         if (Time.frameCount <= openedFrame) return;
 
@@ -482,36 +569,45 @@ public class LoadoutPanelUI : MonoBehaviour
             if (go != null && go.activeInHierarchy && go.GetComponent<Button>() != null) return go;
         }
 
-        foreach (var type in PieceOrder)
+        foreach (var row in pieceRows)
         {
-            if (RunState.IsPieceDead(type)) continue;
+            if (RunState.IsPieceDead(row.rosterId)) continue;
 
-            var slotObject = slotViews[type][0].image.gameObject;
+            var slotObject = row.slots[0].image.gameObject;
             if (slotObject.activeInHierarchy) return slotObject;
         }
 
-        foreach (var type in PieceOrder)
+        foreach (var row in pieceRows)
         {
-            if (!RunState.IsPieceDead(type)) continue;
+            if (!RunState.IsPieceDead(row.rosterId)) continue;
 
-            if (reviveButtons[type].activeInHierarchy) return reviveButtons[type];
+            if (row.reviveButton.activeInHierarchy) return row.reviveButton;
         }
 
         return nextBattleButton != null ? nextBattleButton.gameObject : null;
     }
 
-    // キーボードで所持品の選択が移ったとき、スクロール領域の外に出ないよう表示位置を合わせる
-    private void EnsureSelectedInventoryItemVisible()
+    // キーボードで選択が移ったとき（所持品の一覧・駒の一覧のどちらでも）、スクロール領域の外に出ないよう表示位置を合わせる
+    private void EnsureSelectedVisible()
     {
         var current = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
         if (current == lastSelectedForScroll) return;
         lastSelectedForScroll = current;
 
-        if (current == null || inventoryScroll == null || inventoryContent == null) return;
-        if (!current.transform.IsChildOf(inventoryContent)) return;
+        if (current == null) return;
 
-        var item = current.GetComponent<RectTransform>();
-        var viewport = inventoryScroll.viewport;
+        if (inventoryContent != null && current.transform.IsChildOf(inventoryContent))
+            ScrollIntoView(inventoryScroll, inventoryContent, current);
+        else if (pieceContent != null && current.transform.IsChildOf(pieceContent))
+            ScrollIntoView(pieceScroll, pieceContent, current);
+    }
+
+    private static void ScrollIntoView(ScrollRect scroll, RectTransform content, GameObject selected)
+    {
+        if (scroll == null || content == null) return;
+
+        var item = selected.GetComponent<RectTransform>();
+        var viewport = scroll.viewport;
         if (item == null || viewport == null) return;
 
         var itemCorners = new Vector3[4];
@@ -523,7 +619,7 @@ public class LoadoutPanelUI : MonoBehaviour
         if (itemCorners[1].y > viewportCorners[1].y) delta = viewportCorners[1].y - itemCorners[1].y;
         else if (itemCorners[0].y < viewportCorners[0].y) delta = viewportCorners[0].y - itemCorners[0].y;
 
-        if (delta != 0f) inventoryContent.position += new Vector3(0f, delta, 0f);
+        if (delta != 0f) content.position += new Vector3(0f, delta, 0f);
     }
 
     // NextBattleButtonの左隣（メッセージ・操作ヒントと重ならない位置）のスキルボタン
@@ -597,7 +693,7 @@ public class LoadoutPanelUI : MonoBehaviour
         if (messageText != null) messageText.text = text;
     }
 
-    private void OnReviveClicked(PieceType type)
+    private void OnReviveClicked(int rosterId)
     {
         if (selectedItem == null)
         {
@@ -608,10 +704,11 @@ public class LoadoutPanelUI : MonoBehaviour
         }
 
         var sacrifice = selectedItem;
-        if (!RunState.TryRevive(type, sacrifice)) return;
+        if (!RunState.TryRevive(rosterId, sacrifice)) return;
 
         selectedItem = null;
-        SetMessage($"{GetPieceDisplayName(type)}を蘇生しました（{sacrifice.itemName}を消費）");
+        string reviveName = RunState.TryGetRosterPiece(rosterId, out var revived) ? RosterNames.GetDisplayName(revived) : "駒";
+        SetMessage($"{reviveName}を蘇生しました（{sacrifice.itemName}を消費）");
         Refresh();
     }
 
@@ -621,16 +718,16 @@ public class LoadoutPanelUI : MonoBehaviour
         Refresh();
     }
 
-    private void OnSlotClicked(PieceType type, int slotIndex)
+    private void OnSlotClicked(int rosterId, int slotIndex)
     {
         if (selectedItem != null)
         {
-            if (RunState.TryEquip(type, slotIndex, selectedItem))
+            if (RunState.TryEquip(rosterId, slotIndex, selectedItem))
                 selectedItem = null;
         }
         else
         {
-            RunState.Unequip(type, slotIndex);
+            RunState.Unequip(rosterId, slotIndex);
         }
 
         Refresh();
@@ -642,33 +739,38 @@ public class LoadoutPanelUI : MonoBehaviour
 
     private void Refresh()
     {
-        foreach (var type in PieceOrder)
+        SyncPieceRows();
+
+        var roster = RunState.Roster;
+        for (int i = 0; i < roster.Count; i++)
         {
-            bool dead = RunState.IsPieceDead(type);
+            var piece = roster[i];
+            var row = pieceRows[i];
+            bool dead = piece.isDead;
 
             // 駒名ラベル：墓地の駒はグレー＋「（戦闘不能）」
-            string pieceName = GetPieceDisplayName(type);
-            pieceLabels[type].text = dead
+            string pieceName = RosterNames.GetDisplayName(piece);
+            row.label.text = dead
                 ? $"<nobr>{pieceName}</nobr>\n<size=60%><nobr>（戦闘不能）</nobr></size>"
                 : $"<nobr>{pieceName}</nobr>";
-            pieceLabels[type].color = dead ? DeadTextColor : Color.white;
+            row.label.color = dead ? DeadTextColor : Color.white;
 
-            statTexts[type].text = dead
+            row.stat.text = dead
                 ? "<color=#808898>戦闘不能（墓地）</color>"
-                : BuildStatText(type);
+                : BuildStatText(piece);
 
             // 墓地の駒はスロットを隠し、蘇生ボタンを出す
-            reviveButtons[type].SetActive(dead);
+            row.reviveButton.SetActive(dead);
 
-            var equipped = RunState.GetEquipped(type);
+            var equipped = RunState.GetEquipped(piece.id);
             for (int s = 0; s < RunState.SlotsPerPiece; s++)
             {
-                slotViews[type][s].image.gameObject.SetActive(!dead);
+                row.slots[s].image.gameObject.SetActive(!dead);
                 if (dead) continue;
 
                 var item = s < equipped.Count ? equipped[s] : null;
-                slotViews[type][s].label.text = FormatSlot(type, item);
-                slotViews[type][s].image.color = item == null ? EmptySlotColor : ButtonColor;
+                row.slots[s].label.text = FormatSlot(piece.type, item);
+                row.slots[s].image.color = item == null ? EmptySlotColor : ButtonColor;
             }
         }
 
@@ -725,8 +827,9 @@ public class LoadoutPanelUI : MonoBehaviour
     private bool IsNew(EquipmentInstance item) => item != null && newItemIds.Contains(item.itemId);
 
     // 「攻撃力 {基礎}→{装備込み} / 行動回数 1→{1+BonusActions合計}」（ナイトのみ距離ボーナスも）
-    private string BuildStatText(PieceType type)
+    private string BuildStatText(RosterPiece piece)
     {
+        var type = piece.type;
         int baseAttack = bootstrapper.GetPlayerBaseAttack(type);
         int baseHp = bootstrapper.GetPlayerBaseHp(type);
 
@@ -736,7 +839,7 @@ public class LoadoutPanelUI : MonoBehaviour
         float distanceRate = 0f;
         float dashRange = 0f;
 
-        foreach (var item in RunState.GetEquipped(type))
+        foreach (var item in RunState.GetEquipped(piece.id))
         {
             if (item == null || item.bonuses == null) continue;
 
@@ -760,7 +863,7 @@ public class LoadoutPanelUI : MonoBehaviour
 
         // ★2のポーンは、バトル中のスナップショットと一致するよう、装備込みの値に倍率を掛ける
         bool isStar2Pawn = type == PieceType.Pawn &&
-            (RunState.PawnRank >= 2 || RunState.PawnXp >= bootstrapper.GetPawnXpToEvolve());
+            (piece.rank >= 2 || piece.xp >= bootstrapper.GetPawnXpToEvolve());
         if (isStar2Pawn)
         {
             finalAttack = Mathf.RoundToInt(finalAttack * bootstrapper.GetPawnStar2AttackMultiplier());
@@ -780,6 +883,11 @@ public class LoadoutPanelUI : MonoBehaviour
         {
             text += $"\n吹き飛ばし {Mathf.RoundToInt(bootstrapper.GetRookKnockbackChance() * 100f)}%";
         }
+        else if (type == PieceType.Queen)
+        {
+            int queenRange = bootstrapper.GetQueenRange();
+            text += queenRange > 0 ? $"\n縦横斜め {queenRange}マス" : "\n縦横斜め 無制限";
+        }
         else if (type == PieceType.Pawn)
         {
             int moveRange = bootstrapper.GetPawnStar2MoveRange();
@@ -793,8 +901,8 @@ public class LoadoutPanelUI : MonoBehaviour
             else
             {
                 int need = bootstrapper.GetPawnXpToEvolve();
-                int remaining = Mathf.Max(0, need - RunState.PawnXp);
-                text += $"\n経験値 {RunState.PawnXp}/{need}（進化まであと{remaining}）";
+                int remaining = Mathf.Max(0, need - piece.xp);
+                text += $"\n経験値 {piece.xp}/{need}（進化まであと{remaining}）";
                 text += $"\n<size=75%><color=#808898>進化すると：{rangeText}</color></size>";
             }
         }
@@ -972,19 +1080,9 @@ public class LoadoutPanelUI : MonoBehaviour
             case EnemyArchetype.Boss:      return "直進";
             case EnemyArchetype.Scout:     return "追跡";
             case EnemyArchetype.Retreater: return "後退";
+            case EnemyArchetype.Assault:   return "突進";
+            case EnemyArchetype.Archer:    return "射撃";
             default:                       return "？";
-        }
-    }
-
-    private static string GetPieceDisplayName(PieceType type)
-    {
-        switch (type)
-        {
-            case PieceType.Knight: return "ナイト";
-            case PieceType.Rook:   return "ルーク";
-            case PieceType.Bishop: return "ビショップ";
-            case PieceType.Pawn:   return "ポーン";
-            default:               return type.ToString();
         }
     }
 

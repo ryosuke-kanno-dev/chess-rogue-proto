@@ -20,6 +20,8 @@ namespace Chebyss.Battle
                 case EnemyArchetype.Boss:      return 3;
                 case EnemyArchetype.Scout:     return 1;
                 case EnemyArchetype.Retreater: return 3;
+                case EnemyArchetype.Assault:   return 2;
+                case EnemyArchetype.Archer:    return 2;
                 default:                       return 1;
             }
         }

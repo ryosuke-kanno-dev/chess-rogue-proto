@@ -82,6 +82,31 @@ namespace Chebyss.Battle
 
         [Tooltip("増援のドロップ品質への加算値（最大のドロップ品質は3）")]
         public int reinforcementDropTierBonus = 1;
+
+        [Header("新しい敵の種類（初期のスカウト枠・増援の一部を置き換える）")]
+        [Tooltip("突撃兵が出現する最初の階。0以下なら出現しない")]
+        public int assaultFromFloor = 3;
+
+        [Tooltip("弓兵が出現する最初の階。0以下なら出現しない")]
+        public int archerFromFloor = 5;
+
+        [Tooltip("初期のスカウト枠のうち、突撃兵に置き換える割合（切り上げ。スカウトは最低1体残る）")]
+        public float assaultRatio = 0.25f;
+
+        [Tooltip("初期のスカウト枠のうち、弓兵に置き換える割合（切り上げ。スカウトは最低1体残る）")]
+        public float archerRatio = 0.25f;
+
+        [Tooltip("突撃兵のHP＝スカウトのHP × この比率")]
+        public float assaultHpRatio = 0.7f;
+
+        [Tooltip("突撃兵の攻撃力＝スカウトの攻撃力 + この値")]
+        public int assaultAttackBonus = 1;
+
+        [Tooltip("弓兵のHP＝スカウトのHP × この比率")]
+        public float archerHpRatio = 0.6f;
+
+        [Tooltip("弓兵の攻撃力＝スカウトの攻撃力 + この値")]
+        public int archerAttackBonus = 0;
     }
 
     /// <summary>
@@ -101,7 +126,9 @@ namespace Chebyss.Battle
             int baseScoutHp,
             int baseScoutAttack,
             bool allowRetreater,
-            int seed)
+            int seed,
+            bool allowAssault = true,
+            bool allowArcher = true)
         {
             settings ??= new EncounterGeneratorSettings();
             floor = Math.Max(1, floor);
@@ -174,11 +201,36 @@ namespace Chebyss.Battle
                 spawns.Add(new EnemySpawn(EnemyArchetype.Boss, bossPos, bossHp, bossAttack));
             }
 
+            // 新しい種類（突撃兵・弓兵）は、スカウトの枠を置き換える。枠の数・配置（TakeCellの呼び出し順）は変えない
+            int scoutAttack = baseScoutAttack + attackBonus;
+            bool assaultEnabled = IsAssaultEnabled(settings, floor, allowAssault);
+            bool archerEnabled = IsArcherEnabled(settings, floor, allowArcher);
+
+            int assaultCount = 0;
+            if (assaultEnabled)
+                assaultCount = Math.Max(0, Math.Min(scoutCount - 1, Mathf.CeilToInt(scoutCount * settings.assaultRatio)));
+
+            int archerCount = 0;
+            if (archerEnabled)
+                archerCount = Math.Max(0, Math.Min(scoutCount - 1 - assaultCount, Mathf.CeilToInt(scoutCount * settings.archerRatio)));
+
+            int assaultHp = AssaultHp(settings, scoutHp);
+            int assaultAttack = scoutAttack + settings.assaultAttackBonus;
+            int archerHp = ArcherHp(settings, scoutHp);
+            int archerAttack = scoutAttack + settings.archerAttackBonus;
+
             for (int i = 0; i < scoutCount; i++)
             {
                 var cell = TakeCell();
                 if (!cell.HasValue) break;
-                spawns.Add(new EnemySpawn(EnemyArchetype.Scout, cell.Value, scoutHp, baseScoutAttack + attackBonus));
+
+                // 先頭から弓兵、続いて突撃兵、残りはスカウト
+                if (i < archerCount)
+                    spawns.Add(new EnemySpawn(EnemyArchetype.Archer, cell.Value, archerHp, archerAttack));
+                else if (i < archerCount + assaultCount)
+                    spawns.Add(new EnemySpawn(EnemyArchetype.Assault, cell.Value, assaultHp, assaultAttack));
+                else
+                    spawns.Add(new EnemySpawn(EnemyArchetype.Scout, cell.Value, scoutHp, scoutAttack));
             }
 
             // 逃げる敵は通常階のみ。確率判定は常にrngを1回消費する（結果が引数だけで決まるように）
@@ -195,15 +247,37 @@ namespace Chebyss.Battle
 
             // 増援は、乱数（rng）を消費しない。初期の敵の構成・配置は、増援の有無に関わらず同じseedで変わらない
             var reinforcementWaves = BuildReinforcementWaves(
-                floor, isBossFloor, settings, scoutHp, baseScoutAttack + attackBonus);
+                floor, isBossFloor, settings, scoutHp, scoutAttack, assaultEnabled, archerEnabled);
 
             return new EncounterPlan(floor, spawns, reinforcementWaves);
         }
 
+        private static bool IsAssaultEnabled(EncounterGeneratorSettings settings, int floor, bool allow)
+        {
+            return allow && settings.assaultFromFloor > 0 && floor >= settings.assaultFromFloor;
+        }
+
+        private static bool IsArcherEnabled(EncounterGeneratorSettings settings, int floor, bool allow)
+        {
+            return allow && settings.archerFromFloor > 0 && floor >= settings.archerFromFloor;
+        }
+
+        private static int AssaultHp(EncounterGeneratorSettings settings, int scoutHp)
+        {
+            return Math.Max(1, Mathf.RoundToInt(scoutHp * settings.assaultHpRatio));
+        }
+
+        private static int ArcherHp(EncounterGeneratorSettings settings, int scoutHp)
+        {
+            return Math.Max(1, Mathf.RoundToInt(scoutHp * settings.archerHpRatio));
+        }
+
         // 増援の計画。総数を求め、1回あたりの体数ずつウェーブに分ける（最後のウェーブは端数）。
-        // 体はすべてスカウトで、HP・攻撃力はその階のスカウトと同じ。
+        // 体の種類は、全ウェーブをまたいだ通し番号u（0始まり）で決まる：u%4==3なら弓兵、u%4==1なら突撃兵（有効なとき）、それ以外はスカウト。
+        // HP・攻撃力は、その種類の基礎値（スカウトの値に、突撃兵・弓兵の比率・加算を反映したもの）に、ウェーブの段階制を適用する。
         private static List<ReinforcementWave> BuildReinforcementWaves(
-            int floor, bool isBossFloor, EncounterGeneratorSettings settings, int scoutHp, int scoutAttack)
+            int floor, bool isBossFloor, EncounterGeneratorSettings settings, int scoutHp, int scoutAttack,
+            bool assaultEnabled, bool archerEnabled)
         {
             var waves = new List<ReinforcementWave>();
 
@@ -224,17 +298,23 @@ namespace Chebyss.Battle
             int perWave = floor >= settings.reinforcementTwoPerWaveFromFloor ? 2 : 1;
             int remaining = total;
             int index = 0;
+            int unit = 0; // 全ウェーブをまたいだ通し番号
+
+            int assaultBaseHp = AssaultHp(settings, scoutHp);
+            int assaultBaseAttack = scoutAttack + settings.assaultAttackBonus;
+            int archerBaseHp = ArcherHp(settings, scoutHp);
+            int archerBaseAttack = scoutAttack + settings.archerAttackBonus;
 
             while (remaining > 0)
             {
                 int count = Math.Min(perWave, remaining);
 
-                // 後のウェーブほど強くなる（同じウェーブの体は同じ値）。乱数は使わない
-                int waveHp = Math.Max(1, Mathf.RoundToInt(scoutHp * (1f + settings.reinforcementHpGrowthPerWave * index)));
+                // 後のウェーブほど強くなる（同じウェーブの同じ種類の体は同じ値）。乱数は使わない
+                float hpMultiplier = 1f + settings.reinforcementHpGrowthPerWave * index;
 
-                int waveAttack = scoutAttack;
+                int attackStep = 0;
                 if (settings.reinforcementAttackIncreaseEveryWaves > 0)
-                    waveAttack += (index / settings.reinforcementAttackIncreaseEveryWaves) * settings.reinforcementAttackIncreaseAmount;
+                    attackStep = (index / settings.reinforcementAttackIncreaseEveryWaves) * settings.reinforcementAttackIncreaseAmount;
 
                 int waveDropBonus = settings.reinforcementDropTierBonusFromWave > 0 &&
                                     index + 1 >= settings.reinforcementDropTierBonusFromWave
@@ -243,7 +323,34 @@ namespace Chebyss.Battle
 
                 var entries = new List<ReinforcementEntry>(count);
                 for (int i = 0; i < count; i++)
-                    entries.Add(new ReinforcementEntry(EnemyArchetype.Scout, waveHp, waveAttack, waveDropBonus));
+                {
+                    EnemyArchetype archetype;
+                    int baseHp;
+                    int baseAttack;
+
+                    if (unit % 4 == 3 && archerEnabled)
+                    {
+                        archetype = EnemyArchetype.Archer;
+                        baseHp = archerBaseHp;
+                        baseAttack = archerBaseAttack;
+                    }
+                    else if (unit % 4 == 1 && assaultEnabled)
+                    {
+                        archetype = EnemyArchetype.Assault;
+                        baseHp = assaultBaseHp;
+                        baseAttack = assaultBaseAttack;
+                    }
+                    else
+                    {
+                        archetype = EnemyArchetype.Scout;
+                        baseHp = scoutHp;
+                        baseAttack = scoutAttack;
+                    }
+
+                    int hp = Math.Max(1, Mathf.RoundToInt(baseHp * hpMultiplier));
+                    entries.Add(new ReinforcementEntry(archetype, hp, baseAttack + attackStep, waveDropBonus));
+                    unit++;
+                }
 
                 int spawnTurn = settings.reinforcementFirstTurn + index * settings.reinforcementIntervalTurns;
                 waves.Add(new ReinforcementWave(spawnTurn, entries));

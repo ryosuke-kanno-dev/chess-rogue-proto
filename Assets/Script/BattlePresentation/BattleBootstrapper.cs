@@ -19,6 +19,7 @@ public class BattleBootstrapper : MonoBehaviour
     [SerializeField] private RookMovementPatternSO rookPattern;
     [SerializeField] private BishopMovementPatternSO bishopPattern;
     [SerializeField] private PawnMovementPatternSO pawnPattern;
+    [SerializeField] private QueenMovementPatternSO queenPattern;
 
     [Header("駒プレハブ（Assets/Prefabs/Piece/）")]
     [SerializeField] private GameObject knightPrefab; // Knight_Prefab
@@ -27,13 +28,17 @@ public class BattleBootstrapper : MonoBehaviour
     [SerializeField] private GameObject kingPrefab;   // King_Prefab
     [SerializeField] private GameObject bossPrefab;   // King_Prefab（ボスの仮の見た目として流用。駒としてのKingとは別インスタンス）
     [SerializeField] private GameObject pawnPrefab;   // Pawn_Prefab（スカウトの仮の見た目として流用）
+    [SerializeField] private GameObject queenPrefab;  // Queen_Prefab
     [SerializeField] private GameObject playerPawnPrefab; // Pawn_Prefab（プレイヤー側のポーン本体として使用）
 
+    [Header("ラン開始時の名簿")]
+    [Tooltip("ラン開始時の名簿。確認用に、同じ種類を複数指定できる（Knight・Rook・Bishop・Pawn・Queenのみ）")]
+    [SerializeField] private PieceType[] startingRoster = { PieceType.Queen, PieceType.Knight, PieceType.Rook, PieceType.Bishop, PieceType.Pawn };
+
     [Header("配置フェーズの待機位置（盤面外の仮置き場）")]
-    [SerializeField] private Vector3 knightStagingPosition = new Vector3(-5.5f, 0.25f, -2.5f);
-    [SerializeField] private Vector3 rookStagingPosition   = new Vector3(-5.5f, 0.25f, -1.5f);
-    [SerializeField] private Vector3 bishopStagingPosition = new Vector3(-5.5f, 0.25f, -0.5f);
-    [SerializeField] private Vector3 pawnStagingPosition   = new Vector3(-5.5f, 0.25f, 0.5f);
+    [Tooltip("生成する名簿の駒のi番目（生存中の駒の、名簿の順）の待機位置 = Origin + Spacing × i")]
+    [SerializeField] private Vector3 stagingOrigin = new Vector3(-5.5f, 0.25f, -2.5f);
+    [SerializeField] private Vector3 stagingSpacing = new Vector3(0f, 0f, 1f);
 
     [Header("参照")]
     [SerializeField] private BoardGenerator boardGenerator;
@@ -49,10 +54,14 @@ public class BattleBootstrapper : MonoBehaviour
     [SerializeField] private StraightAdvanceMovementPatternSO bossPattern;
     [SerializeField] private ChaseNearestMovementPatternSO scoutPattern;
     [SerializeField] private RetreatMovementPatternSO retreaterPattern;
+    [SerializeField] private AssaultMovementPatternSO assaultPattern;
+    [SerializeField] private ArcherMovementPatternSO archerPattern;
 
     [Header("敵の見た目（味方の白い駒と見分けやすくするための色分け）")]
     [SerializeField] private Color enemyTintColor = new Color(0.55f, 0.15f, 0.15f);
     [SerializeField] private Color retreaterTintColor = new Color(1f, 0.85f, 0.3f);
+    [SerializeField] private Color assaultTintColor = new Color(0.9f, 0.4f, 0.15f);
+    [SerializeField] private Color archerTintColor = new Color(0.6f, 0.3f, 0.75f);
 
     [Header("階ごとの敵生成（暫定）")]
     [SerializeField] private EncounterGeneratorSettings encounterSettings = new EncounterGeneratorSettings();
@@ -87,6 +96,7 @@ public class BattleBootstrapper : MonoBehaviour
     [SerializeField] private Vector2Int knightStandardPosition = new Vector2Int(2, 1);
     [SerializeField] private Vector2Int bishopStandardPosition = new Vector2Int(3, 1);
     [SerializeField] private Vector2Int rookStandardPosition = new Vector2Int(5, 1);
+    [SerializeField] private Vector2Int queenStandardPosition = new Vector2Int(4, 1);
 
     [Header("プレイヤー駒の基礎ステータス（新スケール）")]
     [SerializeField] private int pawnHp = 10;
@@ -97,13 +107,14 @@ public class BattleBootstrapper : MonoBehaviour
     [SerializeField] private int rookAttack = 4;
     [SerializeField] private int bishopHp = 10;
     [SerializeField] private int bishopAttack = 3;
+    [SerializeField] private int queenHp = 16;
+    [SerializeField] private int queenAttack = 5;
 
     // 駒種ごとの生成情報（プレハブ・待機位置・基礎HP・基礎攻撃力）
     private struct PlayerPieceSpec
     {
         public PieceType type;
         public GameObject prefab;
-        public Vector3 stagingPosition;
         public int hp;
         public int attack;
     }
@@ -117,19 +128,21 @@ public class BattleBootstrapper : MonoBehaviour
     private Dictionary<PieceType, PieceMovementPatternSO> playerPatterns;
 
     // 名簿の駒種ごとのスナップショット（配置プレビューが、未配置の駒の情報として使う）
-    private readonly Dictionary<PieceType, PieceSnapshot> rosterSnapshots = new();
+    private readonly Dictionary<int, PieceSnapshot> rosterSnapshots = new();
 
     private PlacementRangePreview rangePreview;
     private PlacementInputController placementInput;
 
     // 名簿の駒種ごとのPlacementDraggable（クリック配置が配置先の駒を引くために使う）
-    private readonly Dictionary<PieceType, PlacementDraggable> draggablesByType = new();
+    private readonly Dictionary<int, PlacementDraggable> draggablesByInstanceId = new();
     private bool victoryCommitted;
-    private int pawnRankAtBattleStart = 1;
 
-    // 名簿に入れた駒のinstanceIdと駒種の対応（バトル後に「倒れた駒」を判定するために保持する）
-    private readonly List<(int instanceId, PieceType type)> rosterEntries = new();
-    private readonly List<PieceType> rosterTypes = new();
+    // バトル開始時のrank（instanceIdごと。進化の検出に使う）
+    private readonly Dictionary<int, int> rankAtBattleStart = new();
+
+    // 名簿に入れた駒のinstanceIdとrosterIdの対応（バトル後に「倒れた駒」を判定するために保持する）
+    private readonly List<(int instanceId, int rosterId)> rosterEntries = new();
+    private readonly List<int> rosterInstanceIds = new();
 
     public BoardState Board { get; private set; }
     public PlacementController Placement { get; private set; }
@@ -148,13 +161,31 @@ public class BattleBootstrapper : MonoBehaviour
     public PlacementInputController PlacementInput => placementInput;
     public KeyboardCursorController KeyboardCursor { get; private set; }
 
-    // 名簿の駒種（生成した順。墓地の駒は含まれない）
-    public IReadOnlyList<PieceType> RosterTypes => rosterTypes;
+    // 名簿の駒のinstanceId（生成した順。墓地の駒は含まれない）
+    public IReadOnlyList<int> RosterInstanceIds => rosterInstanceIds;
 
     // 名簿の駒のPlacementDraggable（配置フェーズ中のみ有効）
-    public bool TryGetDraggable(PieceType type, out PlacementDraggable draggable)
+    public bool TryGetDraggable(int instanceId, out PlacementDraggable draggable)
     {
-        return draggablesByType.TryGetValue(type, out draggable) && draggable != null;
+        return draggablesByInstanceId.TryGetValue(instanceId, out draggable) && draggable != null;
+    }
+
+    // instanceIdから、名簿の駒（RosterPiece）を引く
+    public bool TryGetRosterPiece(int instanceId, out RosterPiece piece)
+    {
+        foreach (var entry in rosterEntries)
+        {
+            if (entry.instanceId == instanceId) return RunState.TryGetRosterPiece(entry.rosterId, out piece);
+        }
+
+        piece = null;
+        return false;
+    }
+
+    // 名簿の駒の表示名（同じ種類が複数いれば番号付き）
+    public string GetRosterDisplayName(int instanceId)
+    {
+        return TryGetRosterPiece(instanceId, out var piece) ? RosterNames.GetDisplayName(piece) : "";
     }
 
     // 階数表示・ボス階判定・ランクリア判定用
@@ -164,7 +195,7 @@ public class BattleBootstrapper : MonoBehaviour
     public int FinalFloor => encounterSettings.finalFloor;
 
     // 直近のPrepareNextFloorで確定した、このバトルで倒れた駒（無ければ空）
-    public IReadOnlyList<PieceType> LastCasualties { get; private set; } = new List<PieceType>();
+    public IReadOnlyList<int> LastCasualties { get; private set; } = new List<int>();
 
     // 装備画面の盤面の簡易図が参照する、盤面の読み取り専用情報
     public int BoardWidth => boardWidth;
@@ -176,6 +207,9 @@ public class BattleBootstrapper : MonoBehaviour
     void Awake()
     {
         Board = new BoardState(boardWidth, boardHeight, kingStartPosition);
+
+        // 名簿（ラン開始時だけ作る。以後はRunStateが保持する）
+        if (!RunState.RosterInitialized) RunState.InitializeRoster(startingRoster);
 
         // 確認用：ラン開始時（1階・スキル未取得）だけ、スキルポイントを追加する
         if (RunState.CurrentFloor == 1 && RunState.FloorsCleared == 0 &&
@@ -190,6 +224,11 @@ public class BattleBootstrapper : MonoBehaviour
         WarnIfPatternMissing(rookPattern, "Rook Pattern");
         WarnIfPatternMissing(bishopPattern, "Bishop Pattern");
         WarnIfPatternMissing(pawnPattern, "Pawn Pattern");
+        WarnIfPatternMissing(queenPattern, "Queen Pattern");
+        if (assaultPattern == null)
+            Debug.LogWarning("[BattleBootstrapper] Assault Pattern がInspectorで未割り当てです。突撃兵は出現しません。");
+        if (archerPattern == null)
+            Debug.LogWarning("[BattleBootstrapper] Archer Pattern がInspectorで未割り当てです。弓兵は出現しません。");
         WarnIfOnHitEffectsEmpty(knightPattern, "Knight Pattern");
         WarnIfOnHitEffectsEmpty(bishopPattern, "Bishop Pattern");
 
@@ -250,12 +289,17 @@ public class BattleBootstrapper : MonoBehaviour
         var roster = new List<PieceSnapshot>();
         var draggableSetups = new List<(GameObject instance, Vector3 staging, int instanceId)>();
 
-        foreach (var spec in BuildPlayerPieceSpecs())
+        int stagingIndex = 0;
+        foreach (var rosterPiece in RunState.Roster)
         {
             // 墓地の駒は生成せず、名簿にもドラッグ設定にも含めない
-            if (RunState.IsPieceDead(spec.type)) continue;
+            if (rosterPiece.isDead) continue;
+            if (!TryGetPlayerSpec(rosterPiece.type, out var spec)) continue;
 
-            var instance = Instantiate(spec.prefab, spec.stagingPosition, spec.prefab.transform.rotation);
+            var stagingPosition = stagingOrigin + stagingSpacing * stagingIndex;
+            stagingIndex++;
+
+            var instance = Instantiate(spec.prefab, stagingPosition, spec.prefab.transform.rotation);
             var data = instance.GetComponentInChildren<PieceData>(true);
 
             data.SetupInitialStats();
@@ -265,18 +309,18 @@ public class BattleBootstrapper : MonoBehaviour
             // HPは毎バトル全回復（基礎値と装備からスナップショットが作られる）。
             ApplyPlayerBaseStats(data, spec.hp, spec.attack);
 
-            // RunStateの装備を適用する（CreateSnapshotがequippedItemsを読んでBoardStateへ反映する）
-            ApplyRunEquipment(data, spec.type);
+            // 名簿の駒の装備を適用する（CreateSnapshotがequippedItemsを読んでBoardStateへ反映する）
+            ApplyRunEquipment(data, rosterPiece.id);
 
             var snapshot = data.CreateSnapshot(Vector2Int.zero);
-            ApplyRunDashRange(snapshot, spec.type);
-            if (spec.type == PieceType.Pawn) ApplyRunPawnGrowth(ref snapshot); // 名簿に保存する前に書き換える
+            ApplyRunDashRange(snapshot, rosterPiece.id);
+            ApplyRosterGrowth(ref snapshot, rosterPiece); // 名簿に保存する前に書き換える
             roster.Add(snapshot);
-            rosterEntries.Add((snapshot.instanceId, spec.type));
-            rosterTypes.Add(spec.type);
-            rosterSnapshots[spec.type] = snapshot;
+            rosterEntries.Add((snapshot.instanceId, rosterPiece.id));
+            rosterInstanceIds.Add(snapshot.instanceId);
+            rosterSnapshots[snapshot.instanceId] = snapshot;
             playerPieceInstances.Add(instance);
-            draggableSetups.Add((instance, spec.stagingPosition, snapshot.instanceId));
+            draggableSetups.Add((instance, stagingPosition, snapshot.instanceId));
         }
 
         // 配置完了条件は名簿の駒数に追従する（駒が減っても配置を完了してバトルを開始できる）
@@ -285,7 +329,7 @@ public class BattleBootstrapper : MonoBehaviour
         for (int i = 0; i < draggableSetups.Count; i++)
         {
             var setup = draggableSetups[i];
-            draggablesByType[rosterEntries[i].type] = SetupDraggable(setup.instance, setup.staging, setup.instanceId);
+            draggablesByInstanceId[setup.instanceId] = SetupDraggable(setup.instance, setup.staging, setup.instanceId);
         }
 
         AutoPlaceRoster(draggableSetups);
@@ -293,16 +337,26 @@ public class BattleBootstrapper : MonoBehaviour
         HighlightDeploymentZone();
     }
 
-    // プレイヤー駒のHP・攻撃力を新スケールで上書きする。attackIntervalなど他の項目は変更しない。
-    private List<PlayerPieceSpec> BuildPlayerPieceSpecs()
+    // 駒種ごとの生成情報（プレハブ・基礎HP・基礎攻撃力）を引く。名簿に入れられない駒種ならfalse。
+    private bool TryGetPlayerSpec(PieceType type, out PlayerPieceSpec spec)
     {
-        return new List<PlayerPieceSpec>
+        switch (type)
         {
-            new PlayerPieceSpec { type = PieceType.Knight, prefab = knightPrefab,     stagingPosition = knightStagingPosition, hp = knightHp, attack = knightAttack },
-            new PlayerPieceSpec { type = PieceType.Rook,   prefab = rookPrefab,       stagingPosition = rookStagingPosition,   hp = rookHp,   attack = rookAttack },
-            new PlayerPieceSpec { type = PieceType.Bishop, prefab = bishopPrefab,     stagingPosition = bishopStagingPosition, hp = bishopHp, attack = bishopAttack },
-            new PlayerPieceSpec { type = PieceType.Pawn,   prefab = playerPawnPrefab, stagingPosition = pawnStagingPosition,   hp = pawnHp,   attack = pawnAttack },
-        };
+            case PieceType.Knight: spec = new PlayerPieceSpec { type = type, prefab = knightPrefab,     hp = knightHp, attack = knightAttack }; return true;
+            case PieceType.Rook:   spec = new PlayerPieceSpec { type = type, prefab = rookPrefab,       hp = rookHp,   attack = rookAttack };   return true;
+            case PieceType.Bishop: spec = new PlayerPieceSpec { type = type, prefab = bishopPrefab,     hp = bishopHp, attack = bishopAttack }; return true;
+            case PieceType.Pawn:   spec = new PlayerPieceSpec { type = type, prefab = playerPawnPrefab, hp = pawnHp,   attack = pawnAttack };   return true;
+            case PieceType.Queen:
+                if (queenPrefab == null)
+                {
+                    Debug.LogWarning("[BattleBootstrapper] Queen Prefab がInspectorで未割り当てです。クイーンは生成されません（名簿には残ります）。");
+                    spec = default;
+                    return false;
+                }
+                spec = new PlayerPieceSpec { type = type, prefab = queenPrefab, hp = queenHp, attack = queenAttack };
+                return true;
+            default:               spec = default; return false;
+        }
     }
 
     private void ApplyPlayerBaseStats(PieceData data, int hp, int attack)
@@ -317,10 +371,10 @@ public class BattleBootstrapper : MonoBehaviour
     // RunStateの装備のうち「突進距離+」（DashRangeBonus）の合計を、スナップショットのstatModifiersへ設定する。
     // PieceData側（Legacy）はこの種類を無視するため、スナップショット作成後にここで加算する。
     // 合計が0のときは追加しない。
-    private void ApplyRunDashRange(PieceSnapshot snapshot, PieceType type)
+    private void ApplyRunDashRange(PieceSnapshot snapshot, int rosterId)
     {
         float total = 0f;
-        foreach (var item in RunState.GetEquipped(type))
+        foreach (var item in RunState.GetEquipped(rosterId))
         {
             if (item == null || item.bonuses == null) continue;
 
@@ -341,16 +395,17 @@ public class BattleBootstrapper : MonoBehaviour
         }
         else
         {
-            Debug.LogWarning($"[BattleBootstrapper] {type} の statModifiers を変更できないため、突進距離+の装備が反映されません。");
+            Debug.LogWarning($"[BattleBootstrapper] {snapshot.pieceType} の statModifiers を変更できないため、突進距離+の装備が反映されません。");
         }
     }
 
-    // ポーンの進化の持ち越し：RunStateが★2（または経験値が閾値以上）なら、スナップショットを★2にする。
+    // ポーンの進化の持ち越し：名簿のポーンが★2（または経験値が閾値以上）なら、スナップショットを★2にする。
     // BoardState.EvolvePieceToStar2と同じ計算（装備の補正を含んだ値に倍率を掛ける）。
     // PieceData.EvolveToStar2は呼ばない（BoardStateが唯一の真実で、見た目はBattleVisualSyncが追従する）。
-    private void ApplyRunPawnGrowth(ref PieceSnapshot snapshot)
+    private void ApplyRosterGrowth(ref PieceSnapshot snapshot, RosterPiece rosterPiece)
     {
-        if (RunState.PawnRank < 2 && RunState.PawnXp < pawnGrowthRules.xpToEvolveStar2) return;
+        if (rosterPiece.type != PieceType.Pawn) return;
+        if (rosterPiece.rank < 2 && rosterPiece.xp < pawnGrowthRules.xpToEvolveStar2) return;
 
         snapshot.rank = 2;
         snapshot.maxHp = Mathf.RoundToInt(snapshot.maxHp * pawnGrowthRules.star2MaxHpMultiplier);
@@ -358,23 +413,9 @@ public class BattleBootstrapper : MonoBehaviour
         snapshot.attack = Mathf.RoundToInt(snapshot.attack * pawnGrowthRules.star2AttackMultiplier);
     }
 
-    private bool TryGetPawnInstanceId(out int instanceId)
+    private void ApplyRunEquipment(PieceData data, int rosterId)
     {
-        foreach (var entry in rosterEntries)
-        {
-            if (entry.type == PieceType.Pawn)
-            {
-                instanceId = entry.instanceId;
-                return true;
-            }
-        }
-        instanceId = 0;
-        return false;
-    }
-
-    private void ApplyRunEquipment(PieceData data, PieceType type)
-    {
-        foreach (var item in RunState.GetEquipped(type))
+        foreach (var item in RunState.GetEquipped(rosterId))
         {
             if (item != null) data.EquipItem(item);
         }
@@ -390,6 +431,7 @@ public class BattleBootstrapper : MonoBehaviour
             case PieceType.Rook:   return rookHp + RunState.GetSkillPieceHpBonus();
             case PieceType.Bishop: return bishopHp + RunState.GetSkillPieceHpBonus();
             case PieceType.Pawn:   return pawnHp + RunState.GetSkillPieceHpBonus();
+            case PieceType.Queen:  return queenHp + RunState.GetSkillPieceHpBonus();
             default:               return 0;
         }
     }
@@ -402,6 +444,7 @@ public class BattleBootstrapper : MonoBehaviour
             case PieceType.Rook:   return rookAttack + RunState.GetSkillAttackBonus();
             case PieceType.Bishop: return bishopAttack + RunState.GetSkillAttackBonus();
             case PieceType.Pawn:   return pawnAttack + RunState.GetSkillAttackBonus();
+            case PieceType.Queen:  return queenAttack + RunState.GetSkillAttackBonus();
             default:               return 0;
         }
     }
@@ -414,6 +457,12 @@ public class BattleBootstrapper : MonoBehaviour
     public float GetPawnStar2AttackMultiplier() => pawnGrowthRules.star2AttackMultiplier;
     public int GetPawnStar2MoveRange() => pawnPattern != null ? pawnPattern.star2MoveRange : 2;
     public int GetPawnStar2AttackRange() => pawnPattern != null ? pawnPattern.star2AttackRange : 2;
+
+    // クイーンの射程（マス数。0は無制限）。queenPatternが未割り当てなら3
+    public int GetQueenRange()
+    {
+        return queenPattern != null ? queenPattern.moveRange : 3;
+    }
 
     public float GetRookKnockbackChance()
     {
@@ -460,6 +509,8 @@ public class BattleBootstrapper : MonoBehaviour
             case EnemyArchetype.Boss:      return bossPattern != null ? bossPattern.kingDamage : -1;
             case EnemyArchetype.Scout:     return scoutPattern != null ? scoutPattern.kingDamage : -1;
             case EnemyArchetype.Retreater: return retreaterPattern != null ? retreaterPattern.kingDamage : -1;
+            case EnemyArchetype.Assault:   return assaultPattern != null ? assaultPattern.kingDamage : -1;
+            case EnemyArchetype.Archer:    return archerPattern != null ? archerPattern.kingDamage : -1;
             default:                       return -1;
         }
     }
@@ -473,27 +524,36 @@ public class BattleBootstrapper : MonoBehaviour
         victoryCommitted = true;
 
         // このバトルで倒れた駒を確定する（盤面に存在しない名簿の駒）。装備は所持品へ戻る。
-        var casualties = new List<PieceType>();
+        var casualties = new List<int>();
         foreach (var entry in rosterEntries)
         {
             if (Board.TryFindPieceById(entry.instanceId, out _, out _, out _)) continue;
 
-            casualties.Add(entry.type);
-            RunState.MarkPieceDead(entry.type);
+            casualties.Add(entry.rosterId);
+            RunState.MarkPieceDead(entry.rosterId);
         }
         LastCasualties = casualties;
 
-        // ポーンの成長の確定：生存していれば、経験値とrankをRunStateへ持ち越す。
-        // 倒れた場合は、このバトルで得た経験値と進化を破棄する（RunStateは更新しない）。
+        // 成長の確定：生存している駒は、経験値とrankをRunStateへ持ち越す（全ての種類）。
+        // 倒れた駒は、このバトルで得た経験値と進化を破棄する（更新しない）。
         PawnEvolvedLastBattle = false;
-        if (TurnController != null && TryGetPawnInstanceId(out var pawnId) &&
-            Board.TryFindPieceById(pawnId, out var pawn, out _, out _))
+        if (TurnController != null)
         {
-            RunState.SetPawnGrowth(TurnController.ExperienceLedger.GetXp(pawnId), pawn.rank);
-            PawnEvolvedLastBattle = pawn.rank > pawnRankAtBattleStart;
+            foreach (var entry in rosterEntries)
+            {
+                if (!Board.TryFindPieceById(entry.instanceId, out var survivor, out _, out _)) continue;
+
+                RunState.SetPieceGrowth(entry.rosterId, TurnController.ExperienceLedger.GetXp(entry.instanceId), survivor.rank);
+
+                if (survivor.pieceType == PieceType.Pawn &&
+                    rankAtBattleStart.TryGetValue(entry.instanceId, out int startRank) &&
+                    survivor.rank > startRank)
+                {
+                    PawnEvolvedLastBattle = true;
+                }
+            }
         }
 
-        // 倒した敵の数（増援を含む）。TurnControllerが無ければ従来どおり初期の敵の数
         int enemyCount = TurnController != null
             ? TurnController.DefeatedEnemyCount
             : (currentEncounter != null ? currentEncounter.enemies.Count : 0);
@@ -564,6 +624,7 @@ public class BattleBootstrapper : MonoBehaviour
             { PieceType.Rook,   new RookLineRule() },
             { PieceType.Bishop, new BishopLineRule() },
             { PieceType.Pawn,   new PawnAdvanceRule() },
+            { PieceType.Queen,  new QueenLineRule() },
         };
         playerPatterns = new Dictionary<PieceType, PieceMovementPatternSO>
         {
@@ -571,17 +632,19 @@ public class BattleBootstrapper : MonoBehaviour
             { PieceType.Rook,   rookPattern },
             { PieceType.Bishop, bishopPattern },
             { PieceType.Pawn,   pawnPattern },
+            { PieceType.Queen,  queenPattern },
         };
     }
 
     // 配置プレビュー用：未配置の駒でも範囲を計算できるよう、名簿のスナップショットとルールを返す
     public bool TryGetPlacementPreviewData(
-        PieceType type, out PieceSnapshot snapshot, out IMovementAttackRule rule, out PieceMovementPatternSO pattern)
+        int instanceId, out PieceSnapshot snapshot, out IMovementAttackRule rule, out PieceMovementPatternSO pattern)
     {
         rule = null;
         pattern = null;
-        if (!rosterSnapshots.TryGetValue(type, out snapshot)) return false;
+        if (!rosterSnapshots.TryGetValue(instanceId, out snapshot)) return false;
 
+        var type = snapshot.pieceType;
         return playerRules.TryGetValue(type, out rule) && playerPatterns.TryGetValue(type, out pattern);
     }
 
@@ -595,6 +658,7 @@ public class BattleBootstrapper : MonoBehaviour
             case PieceType.Knight: return knightStandardPosition;
             case PieceType.Bishop: return bishopStandardPosition;
             case PieceType.Rook:   return rookStandardPosition;
+            case PieceType.Queen:  return queenStandardPosition;
             default:               return kingStartPosition + Vector2Int.up;
         }
     }
@@ -605,11 +669,13 @@ public class BattleBootstrapper : MonoBehaviour
     {
         for (int i = 0; i < setups.Count; i++)
         {
-            var type = rosterEntries[i].type;
+            var rosterId = rosterEntries[i].rosterId;
             var draggable = setups[i].instance.GetComponent<PlacementDraggable>();
             if (draggable == null) continue;
+            if (!RunState.TryGetRosterPiece(rosterId, out var rosterPiece)) continue;
 
-            var desired = RunState.TryGetLastPlacement(type, out var last) ? last : GetStandardPlacement(type);
+            // 前回の配置があればそれ、無ければ駒種ごとの標準配置（同じ種類の2体目以降は、塞がっていれば最寄りの空きマスになる）
+            var desired = RunState.TryGetLastPlacement(rosterId, out var last) ? last : GetStandardPlacement(rosterPiece.type);
 
             Vector2Int cell;
             if (IsFreeDeploymentCell(desired))
@@ -661,11 +727,18 @@ public class BattleBootstrapper : MonoBehaviour
     // 配置完了時に、盤面上の味方駒（キング除く）の駒種とマスを記憶する
     private void SavePlacementToRunState()
     {
-        var placement = new List<KeyValuePair<PieceType, Vector2Int>>();
+        var placement = new List<KeyValuePair<int, Vector2Int>>();
         foreach (var pos in Board.GetAllPlayerPiecePositionsOrdered())
         {
-            if (Board.TryGetPlayerPiece(pos, out var piece) && piece.pieceType != PieceType.King)
-                placement.Add(new KeyValuePair<PieceType, Vector2Int>(piece.pieceType, pos));
+            if (!Board.TryGetPlayerPiece(pos, out var piece) || piece.pieceType == PieceType.King) continue;
+
+            foreach (var entry in rosterEntries)
+            {
+                if (entry.instanceId != piece.instanceId) continue;
+
+                placement.Add(new KeyValuePair<int, Vector2Int>(entry.rosterId, pos));
+                break;
+            }
         }
         RunState.SavePlacement(placement);
     }
@@ -673,10 +746,7 @@ public class BattleBootstrapper : MonoBehaviour
     private PlacementDraggable SetupDraggable(GameObject pieceInstance, Vector3 stagingPosition, int instanceId)
     {
         var draggable = pieceInstance.AddComponent<PlacementDraggable>();
-        draggable.Initialize(Placement, boardGenerator, VisualSync, stagingPosition, rangePreview, placementInput);
-
-        var link = pieceInstance.GetComponent<PieceBoardLink>();
-        link.InstanceId = instanceId;
+        draggable.Initialize(Placement, boardGenerator, VisualSync, instanceId, stagingPosition, rangePreview, placementInput);
         // ここではまだRegisterしない（配置完了前のためBoardState上に存在せず、
         // SyncAllに「撃破された」と誤認されてしまう）。実際の登録はPlacementDraggable側で、
         // 配置に成功した瞬間に行う。
@@ -692,9 +762,11 @@ public class BattleBootstrapper : MonoBehaviour
             floor, boardWidth, boardHeight, encounterSettings,
             bossHp, bossAttack, scoutHp, scoutAttack,
             allowRetreater: retreaterPattern != null,
-            seed: unchecked(RunState.RunSeed * 7919 + floor));
+            seed: unchecked(RunState.RunSeed * 7919 + floor),
+            allowAssault: assaultPattern != null,
+            allowArcher: archerPattern != null);
 
-        int bosses = 0, scouts = 0, retreaters = 0;
+        int bosses = 0, scouts = 0, retreaters = 0, assaults = 0, archers = 0;
         foreach (var enemy in plan.enemies)
         {
             switch (enemy.archetype)
@@ -702,9 +774,11 @@ public class BattleBootstrapper : MonoBehaviour
                 case EnemyArchetype.Boss:      bosses++; break;
                 case EnemyArchetype.Scout:     scouts++; break;
                 case EnemyArchetype.Retreater: retreaters++; break;
+                case EnemyArchetype.Assault:   assaults++; break;
+                case EnemyArchetype.Archer:    archers++; break;
             }
         }
-        Debug.Log($"[Encounter] {floor}F: ボス×{bosses} スカウト×{scouts} 逃げる敵×{retreaters}");
+        Debug.Log($"[Encounter] {floor}F: ボス×{bosses} スカウト×{scouts} 逃げる敵×{retreaters} 突撃兵×{assaults} 弓兵×{archers}");
 
         return plan;
     }
@@ -726,8 +800,33 @@ public class BattleBootstrapper : MonoBehaviour
     // 見た目：ボスはbossPrefab、それ以外（スカウト・逃げる敵）はpawnPrefabを仮の見た目として流用
     private void SpawnEnemyVisual(PieceSnapshot enemy)
     {
-        var prefab = enemy.enemyArchetype == EnemyArchetype.Boss ? bossPrefab : pawnPrefab;
-        var tint = enemy.enemyArchetype == EnemyArchetype.Retreater ? retreaterTintColor : enemyTintColor;
+        GameObject prefab;
+        Color tint;
+
+        switch (enemy.enemyArchetype)
+        {
+            case EnemyArchetype.Boss:
+                prefab = bossPrefab;
+                tint = enemyTintColor;
+                break;
+            case EnemyArchetype.Retreater:
+                prefab = pawnPrefab;
+                tint = retreaterTintColor;
+                break;
+            case EnemyArchetype.Assault: // 突撃兵：ナイトの見た目を流用
+                prefab = knightPrefab;
+                tint = assaultTintColor;
+                break;
+            case EnemyArchetype.Archer:  // 弓兵：ビショップの見た目を流用
+                prefab = bishopPrefab;
+                tint = archerTintColor;
+                break;
+            default:
+                prefab = pawnPrefab;
+                tint = enemyTintColor;
+                break;
+        }
+
         SpawnFixedStatVisual(prefab, enemy.position, enemy.instanceId, enemy.maxHp, tint);
     }
 
@@ -795,12 +894,16 @@ public class BattleBootstrapper : MonoBehaviour
             { EnemyArchetype.Boss,      new StraightAdvanceMoveRule() },
             { EnemyArchetype.Scout,     new ChaseNearestMoveRule() },
             { EnemyArchetype.Retreater, new RetreatMoveRule() },
+            { EnemyArchetype.Assault,   new AssaultMoveRule() },
+            { EnemyArchetype.Archer,    new ArcherMoveRule() },
         };
         var enemyPatterns = new Dictionary<EnemyArchetype, EnemyMovementPatternSO>
         {
             { EnemyArchetype.Boss,      bossPattern },
             { EnemyArchetype.Scout,     scoutPattern },
             { EnemyArchetype.Retreater, retreaterPattern },
+            { EnemyArchetype.Assault,   assaultPattern },
+            { EnemyArchetype.Archer,    archerPattern },
         };
 
         var enemyTurnProcessor = new EnemyTurnProcessor(enemyRules, enemyPatterns);
@@ -823,13 +926,14 @@ public class BattleBootstrapper : MonoBehaviour
                 seed: unchecked(RunState.RunSeed * 7919 + RunState.CurrentFloor * 31 + 17));
         }
 
-        // ポーンの経験値を持ち越す（このバトルの経験値は、持ち越した値に積み上がる）
-        if (TryGetPawnInstanceId(out var pawnId))
+        // 名簿の駒の経験値を持ち越す（このバトルの経験値は、持ち越した値に積み上がる）
+        foreach (var entry in rosterEntries)
         {
-            TurnController.ExperienceLedger.AddXp(pawnId, RunState.PawnXp);
+            if (RunState.TryGetRosterPiece(entry.rosterId, out var rosterPiece))
+                TurnController.ExperienceLedger.AddXp(entry.instanceId, rosterPiece.xp);
 
-            if (Board.TryFindPieceById(pawnId, out var pawnAtStart, out _, out _))
-                pawnRankAtBattleStart = pawnAtStart.rank;
+            if (Board.TryFindPieceById(entry.instanceId, out var atStart, out _, out _))
+                rankAtBattleStart[entry.instanceId] = atStart.rank;
         }
 
         intentDisplay.UpdateIntents(Board, TurnController.EnemyTurnProcessor);

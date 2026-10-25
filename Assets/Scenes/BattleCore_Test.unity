@@ -1800,17 +1800,18 @@ MonoBehaviour:
   rookPattern: {fileID: 11400000, guid: 82e3716df1d05c544bad3cb71b4332e1, type: 2}
   bishopPattern: {fileID: 11400000, guid: 2ba8532ac54969b4f96851414edbd7f1, type: 2}
   pawnPattern: {fileID: 11400000, guid: 2576f21391081ce4eb5175915a12c7ee, type: 2}
+  queenPattern: {fileID: 11400000, guid: 86f5bf6423a396e44bc03fca32c766a8, type: 2}
   knightPrefab: {fileID: 474001556575975660, guid: 26e1d0a960ead5043b11418fdb39ce8b, type: 3}
   rookPrefab: {fileID: 3914447735878845235, guid: 73c49dce7a2448a4a9695bc8c037c9c7, type: 3}
   bishopPrefab: {fileID: 525657384273326131, guid: c56ecc1e128e36444aa92ecc09761d1a, type: 3}
   kingPrefab: {fileID: 8048177166508372624, guid: ba03ce6cf46be0340b7bf0d50712ce11, type: 3}
   bossPrefab: {fileID: 8048177166508372624, guid: ba03ce6cf46be0340b7bf0d50712ce11, type: 3}
   pawnPrefab: {fileID: 2349975590184600037, guid: 6b0f8918d329ad149a5c4fd153dfab37, type: 3}
+  queenPrefab: {fileID: 6992185272231280309, guid: 25ecbb163033daa4685cbe0f7257b53b, type: 3}
   playerPawnPrefab: {fileID: 2349975590184600037, guid: 6b0f8918d329ad149a5c4fd153dfab37, type: 3}
-  knightStagingPosition: {x: -5.5, y: 0.25, z: -2.5}
-  rookStagingPosition: {x: -5.5, y: 0.25, z: -1.5}
-  bishopStagingPosition: {x: -5.5, y: 0.25, z: -0.5}
-  pawnStagingPosition: {x: -5.5, y: 0.25, z: 0.5}
+  startingRoster: 0100000002000000030000000000000004000000
+  stagingOrigin: {x: -5.5, y: 0.25, z: -2.5}
+  stagingSpacing: {x: 0, y: 0, z: 1}
   boardGenerator: {fileID: 743558630}
   intentDisplay: {fileID: 1008376979}
   statusIndicatorSettings:
@@ -1831,8 +1832,12 @@ MonoBehaviour:
   bossPattern: {fileID: 11400000, guid: 3982524b0fc90084f9ec8eb78b1c157d, type: 2}
   scoutPattern: {fileID: 11400000, guid: ee1acf20f59bb0b479aa39a0d68062b8, type: 2}
   retreaterPattern: {fileID: 11400000, guid: cb9591d84d620984e9a70edcc1c33f05, type: 2}
+  assaultPattern: {fileID: 11400000, guid: ae464cd2b5e019b4182f46e5c3f10338, type: 2}
+  archerPattern: {fileID: 11400000, guid: 7d51fb109d20ccc419096c358d1476aa, type: 2}
   enemyTintColor: {r: 0.55, g: 0.15, b: 0.15, a: 1}
   retreaterTintColor: {r: 1, g: 0.85, b: 0.3, a: 1}
+  assaultTintColor: {r: 0.9, g: 0.4, b: 0.15, a: 1}
+  archerTintColor: {r: 0.6, g: 0.3, b: 0.75, a: 1}
   encounterSettings:
     bossFloorInterval: 5
     finalFloor: 15
@@ -1860,6 +1865,14 @@ MonoBehaviour:
     reinforcementAttackIncreaseAmount: 1
     reinforcementDropTierBonusFromWave: 3
     reinforcementDropTierBonus: 1
+    assaultFromFloor: 1
+    archerFromFloor: 1
+    assaultRatio: 0.25
+    archerRatio: 0.25
+    assaultHpRatio: 0.7
+    assaultAttackBonus: 1
+    archerHpRatio: 0.6
+    archerAttackBonus: 0
   bossStartPosition: {x: 4, y: 7}
   scoutStartPositions:
   - {x: 2, y: 7}
@@ -1876,6 +1889,7 @@ MonoBehaviour:
   knightStandardPosition: {x: 2, y: 1}
   bishopStandardPosition: {x: 3, y: 1}
   rookStandardPosition: {x: 5, y: 1}
+  queenStandardPosition: {x: 4, y: 1}
   pawnHp: 10
   pawnAttack: 3
   knightHp: 12
@@ -1884,6 +1898,8 @@ MonoBehaviour:
   rookAttack: 4
   bishopHp: 10
   bishopAttack: 3
+  queenHp: 16
+  queenAttack: 5
 --- !u!4 &1396463903
 Transform:
   m_ObjectHideFlags: 0

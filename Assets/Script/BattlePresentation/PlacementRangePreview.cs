@@ -15,7 +15,7 @@ public class PlacementRangePreview : MonoBehaviour
 
     // 同じ条件での再表示を避けるためのキャッシュ（ドラッグ中は毎フレーム呼ばれるため）
     private bool hasLast;
-    private PieceType lastType;
+    private int lastInstanceId;
     private Vector2Int lastPosition;
 
     public void Initialize(BattleBootstrapper bootstrapper, BoardGenerator generator)
@@ -24,8 +24,8 @@ public class PlacementRangePreview : MonoBehaviour
         this.boardGenerator = generator;
     }
 
-    // typeの駒がcandidatePositionにいるとして、現在の盤面上の移動可能マスと攻撃できる敵のマスを表示する
-    public void ShowFor(PieceType type, Vector2Int candidatePosition)
+    // instanceIdの駒がcandidatePositionにいるとして、現在の盤面上の移動可能マスと攻撃できる敵のマスを表示する
+    public void ShowFor(int instanceId, Vector2Int candidatePosition)
     {
         if (bootstrapper == null || boardGenerator == null || !bootstrapper.IsPlacementPhase)
         {
@@ -33,11 +33,11 @@ public class PlacementRangePreview : MonoBehaviour
             return;
         }
 
-        if (hasLast && lastType == type && lastPosition == candidatePosition) return;
+        if (hasLast && lastInstanceId == instanceId && lastPosition == candidatePosition) return;
 
         Clear();
 
-        if (!bootstrapper.TryGetPlacementPreviewData(type, out var snapshot, out var rule, out var pattern) ||
+        if (!bootstrapper.TryGetPlacementPreviewData(instanceId, out var snapshot, out var rule, out var pattern) ||
             rule == null || pattern == null)
         {
             return;
@@ -56,7 +56,7 @@ public class PlacementRangePreview : MonoBehaviour
             Apply(pos, HighlightType.PreviewAttackable);
 
         hasLast = true;
-        lastType = type;
+        lastInstanceId = instanceId;
         lastPosition = candidatePosition;
     }
 

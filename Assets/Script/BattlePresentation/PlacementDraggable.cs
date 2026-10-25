@@ -16,7 +16,7 @@ public class PlacementDraggable : MonoBehaviour
     private PlacementController placementController;
     private BoardGenerator boardGenerator;
     private BattleVisualSync visualSync;
-    private PieceType pieceType;
+    private int instanceId;
 
     private bool isDragging;
     private bool isPlaced;
@@ -41,14 +41,14 @@ public class PlacementDraggable : MonoBehaviour
     // 他の駒（クリック配置のプレビュー等）が、ドラッグ中かどうかを知るための公開プロパティ
     public static bool IsAnyDragging => currentDragger != null;
 
-    public void Initialize(PlacementController controller, BoardGenerator generator, BattleVisualSync sync, Vector3 stagingPosition, PlacementRangePreview preview = null, PlacementInputController input = null)
+    public void Initialize(PlacementController controller, BoardGenerator generator, BattleVisualSync sync, int instanceId, Vector3 stagingPosition, PlacementRangePreview preview = null, PlacementInputController input = null)
     {
         rangePreview = preview;
         placementInput = input;
         placementController = controller;
         boardGenerator = generator;
         visualSync = sync;
-        pieceType = GetComponentInChildren<PieceData>(true).type;
+        this.instanceId = instanceId;
         lastValidPosition = stagingPosition;
         lastValidGridPosition = null;
         isPlaced = false;
@@ -57,6 +57,7 @@ public class PlacementDraggable : MonoBehaviour
         if (pieceBoardLink == null) pieceBoardLink = gameObject.AddComponent<PieceBoardLink>();
 
         pieceBoardLink.GroundedHeightOffset = PieceBoardLink.ComputeGroundedHeightOffset(transform);
+        pieceBoardLink.InstanceId = instanceId;
     }
 
     void Start()
@@ -101,7 +102,7 @@ public class PlacementDraggable : MonoBehaviour
 
                 if (isPlaced)
                 {
-                    placementController.RemovePlacedPiece(pieceType);
+                    placementController.RemovePlacedPiece(instanceId);
                     isPlaced = false;
                 }
 
@@ -139,8 +140,8 @@ public class PlacementDraggable : MonoBehaviour
 
                 if (placementInput != null)
                 {
-                    if (placementInput.SelectedType == pieceType) placementInput.Deselect();
-                    else placementInput.Select(pieceType);
+                    if (placementInput.SelectedInstanceId == instanceId) placementInput.Deselect();
+                    else placementInput.Select(instanceId);
                 }
             }
             else
@@ -174,7 +175,7 @@ public class PlacementDraggable : MonoBehaviour
         transform.position = lastValidPosition;
         if (lastValidGridPosition.HasValue)
         {
-            var revert = placementController.PlacePendingPiece(pieceType, lastValidGridPosition.Value);
+            var revert = placementController.PlacePendingPiece(instanceId, lastValidGridPosition.Value);
             isPlaced = revert == PlacementResult.Success;
         }
     }
@@ -182,7 +183,7 @@ public class PlacementDraggable : MonoBehaviour
     // 選択中の駒を、基準の高さからゆっくり上下に動かす。選択解除で元の高さに戻す。ドラッグ中は動かさない。
     private void UpdateSelectionBob()
     {
-        bool shouldBob = !isDragging && placementInput != null && placementInput.SelectedType == pieceType;
+        bool shouldBob = !isDragging && placementInput != null && placementInput.SelectedInstanceId == instanceId;
 
         if (shouldBob)
         {
@@ -206,7 +207,7 @@ public class PlacementDraggable : MonoBehaviour
 
         if (TryGetTileUnderCursor(mousePos, out var tile) && placementController.IsInDeploymentZone(tile.GridPosition))
         {
-            rangePreview.ShowFor(pieceType, tile.GridPosition);
+            rangePreview.ShowFor(instanceId, tile.GridPosition);
             isShowingPreview = true;
         }
         else
@@ -230,7 +231,7 @@ public class PlacementDraggable : MonoBehaviour
 
         if (hovering)
         {
-            rangePreview.ShowFor(pieceType, lastValidGridPosition.Value);
+            rangePreview.ShowFor(instanceId, lastValidGridPosition.Value);
             isShowingPreview = true;
         }
         else
@@ -269,11 +270,11 @@ public class PlacementDraggable : MonoBehaviour
         Vector2Int? previousGrid = isPlaced ? lastValidGridPosition : null;
         if (isPlaced)
         {
-            placementController.RemovePlacedPiece(pieceType);
+            placementController.RemovePlacedPiece(instanceId);
             isPlaced = false;
         }
 
-        var result = placementController.PlacePendingPiece(pieceType, gridPosition);
+        var result = placementController.PlacePendingPiece(instanceId, gridPosition);
         if (result == PlacementResult.Success)
         {
             FinalizePlacement(gridPosition);
@@ -282,7 +283,7 @@ public class PlacementDraggable : MonoBehaviour
 
         if (previousGrid.HasValue)
         {
-            var revert = placementController.PlacePendingPiece(pieceType, previousGrid.Value);
+            var revert = placementController.PlacePendingPiece(instanceId, previousGrid.Value);
             isPlaced = revert == PlacementResult.Success;
         }
         return false;
@@ -318,21 +319,21 @@ public class PlacementDraggable : MonoBehaviour
 
         if (hitTile != null)
         {
-            var result = placementController.PlacePendingPiece(pieceType, hitTile.GridPosition);
+            var result = placementController.PlacePendingPiece(instanceId, hitTile.GridPosition);
             if (result == PlacementResult.Success)
             {
                 FinalizePlacement(hitTile.GridPosition);
                 return;
             }
 
-            Debug.Log($"[PlacementDraggable] {pieceType}の配置に失敗: {result}");
+            Debug.Log($"[PlacementDraggable] {instanceId}の配置に失敗: {result}");
         }
 
         // 配置失敗・タイル外へのドロップ時は直前の有効な位置へ戻す
         transform.position = lastValidPosition;
         if (lastValidGridPosition.HasValue)
         {
-            var revert = placementController.PlacePendingPiece(pieceType, lastValidGridPosition.Value);
+            var revert = placementController.PlacePendingPiece(instanceId, lastValidGridPosition.Value);
             isPlaced = revert == PlacementResult.Success;
         }
     }

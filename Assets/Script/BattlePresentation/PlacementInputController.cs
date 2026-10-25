@@ -15,7 +15,7 @@ public class PlacementInputController : MonoBehaviour
     // 自分が表示させたプレビューだけを消すためのフラグ
     private bool isShowingPreview;
 
-    public PieceType? SelectedType { get; private set; }
+    public int? SelectedInstanceId { get; private set; }
 
     public void Initialize(BattleBootstrapper bootstrapper, BoardGenerator generator, PlacementRangePreview preview)
     {
@@ -24,14 +24,14 @@ public class PlacementInputController : MonoBehaviour
         this.preview = preview;
     }
 
-    public void Select(PieceType type)
+    public void Select(int instanceId)
     {
-        SelectedType = type;
+        SelectedInstanceId = instanceId;
     }
 
     public void Deselect()
     {
-        SelectedType = null;
+        SelectedInstanceId = null;
         ClearOwnPreview();
     }
 
@@ -47,7 +47,7 @@ public class PlacementInputController : MonoBehaviour
         if (bootstrapper == null || !bootstrapper.IsPlacementPhase)
         {
             // バトル開始後は選択を残さない
-            if (SelectedType.HasValue) Deselect();
+            if (SelectedInstanceId.HasValue) Deselect();
             else ClearOwnPreview();
             return;
         }
@@ -60,7 +60,7 @@ public class PlacementInputController : MonoBehaviour
         Vector2 mousePos = mouse.position.ReadValue();
         bool overUI = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
 
-        if (mouse.rightButton.wasPressedThisFrame && SelectedType.HasValue)
+        if (mouse.rightButton.wasPressedThisFrame && SelectedInstanceId.HasValue)
             Deselect();
 
         // 駒の上のクリックは、駒側（PlacementDraggable）が選択の切り替えとして処理する
@@ -79,14 +79,14 @@ public class PlacementInputController : MonoBehaviour
 
     private void HandleLeftClick(Vector2 mousePos)
     {
-        if (!SelectedType.HasValue) return;
+        if (!SelectedInstanceId.HasValue) return;
 
         if (TryGetCell(mousePos, out var cell) && bootstrapper.Placement.IsInDeploymentZone(cell))
         {
             // 自陣エリア内でも、他の駒がいるマスには置けない（選択は維持する）
             if (bootstrapper.Board.IsOccupied(cell)) return;
 
-            if (bootstrapper.TryGetDraggable(SelectedType.Value, out var draggable) && draggable.PlaceAt(cell))
+            if (bootstrapper.TryGetDraggable(SelectedInstanceId.Value, out var draggable) && draggable.PlaceAt(cell))
                 Deselect();
             return;
         }
@@ -106,7 +106,7 @@ public class PlacementInputController : MonoBehaviour
             return;
         }
 
-        if (!SelectedType.HasValue || preview == null || overUI || overPiece || PlacementDraggable.IsAnyDragging)
+        if (!SelectedInstanceId.HasValue || preview == null || overUI || overPiece || PlacementDraggable.IsAnyDragging)
         {
             ClearOwnPreview();
             return;
@@ -114,7 +114,7 @@ public class PlacementInputController : MonoBehaviour
 
         if (TryGetCell(mousePos, out var cell) && bootstrapper.Placement.IsInDeploymentZone(cell))
         {
-            preview.ShowFor(SelectedType.Value, cell);
+            preview.ShowFor(SelectedInstanceId.Value, cell);
             isShowingPreview = true;
         }
         else

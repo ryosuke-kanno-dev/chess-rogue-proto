@@ -48,7 +48,7 @@ public class BattleControlsUI : MonoBehaviour
         if (bootstrapper.IsPlacementPhase)
         {
             // 配置フェーズ：駒を選択中のときだけ「選択解除」を出す
-            var selected = bootstrapper.PlacementInput != null ? bootstrapper.PlacementInput.SelectedType : null;
+            var selected = bootstrapper.PlacementInput != null ? bootstrapper.PlacementInput.SelectedInstanceId : null;
             bool hasSelection = selected.HasValue;
 
             controlsRow.SetActive(hasSelection);
@@ -84,7 +84,7 @@ public class BattleControlsUI : MonoBehaviour
 
         if (bootstrapper.IsPlacementPhase)
         {
-            bool hasSelection = bootstrapper.PlacementInput != null && bootstrapper.PlacementInput.SelectedType.HasValue;
+            bool hasSelection = bootstrapper.PlacementInput != null && bootstrapper.PlacementInput.SelectedInstanceId.HasValue;
             state = hasSelection ? 1 : 2;
         }
         else if (isPlayerTurn)

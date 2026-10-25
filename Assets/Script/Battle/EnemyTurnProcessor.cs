@@ -52,26 +52,36 @@ namespace Chebyss.Battle
                     }
                 }
 
+                // 弓兵：移動のあと、射線の通る味方駒（キングを含む）を、離れた位置から撃つ
+                if (enemy.enemyArchetype == EnemyArchetype.Archer)
+                {
+                    int range = pattern is ArcherMovementPatternSO archerPattern ? Mathf.Max(1, archerPattern.attackRange) : 3;
+
+                    if (ArcherTargeting.TryFindTarget(board, finalPosition, range, out var shotPos, ignorePos: null) &&
+                        (shotPos == board.KingPosition || board.TryGetPlayerPiece(shotPos, out _)))
+                    {
+                        if (shotPos == board.KingPosition)
+                        {
+                            if (AttackKing(board, enemy, pattern, destination, actions))
+                                return new EnemyTurnResult(kingDefeated: true, actions);
+                        }
+                        else
+                        {
+                            board.TryGetPlayerPiece(shotPos, out var shotTarget);
+                            AttackPiece(board, enemy, destination, shotPos, shotTarget, actions);
+                        }
+                    }
+                    else
+                    {
+                        actions.Add(new EnemyActionRecord(enemy.instanceId, enemy.position, false, destination, false));
+                    }
+                    continue;
+                }
+
                 // a. キングに隣接していれば、従来どおりキングを攻撃する
                 if (NearestPieceMoveHelper.ChebyshevDistance(finalPosition, board.KingPosition) == 1)
                 {
-                    int kingDamage = pattern.kingDamage;
-                    var kingDamageOutcome = new AttackOutcome(
-                        damage: kingDamage,
-                        targetDefeated: false,
-                        appliedEffects: null,
-                        knockbackDestination: null,
-                        pursuitMoveCandidates: null,
-                        chainCollisionResult: null);
-
-                    board.ApplyAttack(true, board.KingPosition, kingDamageOutcome);
-
-                    bool kingDown = board.TryGetPlayerPiece(board.KingPosition, out var king) && king.currentHp <= 0;
-                    actions.Add(new EnemyActionRecord(
-                        enemy.instanceId, enemy.position, false, destination, true,
-                        board.KingPosition, kingDamage, kingDown));
-
-                    if (kingDown)
+                    if (AttackKing(board, enemy, pattern, destination, actions))
                         return new EnemyTurnResult(kingDefeated: true, actions);
 
                     continue;
@@ -81,22 +91,7 @@ namespace Chebyss.Battle
                 // c. 対象は毎回その時点の盤面から選ぶため、同ターン内で駒が倒れた後は残りの駒から選び直される。
                 if (TryFindWeakestAdjacentPlayerPiece(board, finalPosition, out var targetPos, out var target))
                 {
-                    int damage = enemy.attack;
-                    bool defeated = target.currentHp - damage <= 0;
-
-                    var outcome = new AttackOutcome(
-                        damage: damage,
-                        targetDefeated: defeated,
-                        appliedEffects: null,
-                        knockbackDestination: null,
-                        pursuitMoveCandidates: null,
-                        chainCollisionResult: null);
-
-                    board.ApplyAttack(true, targetPos, outcome);
-
-                    actions.Add(new EnemyActionRecord(
-                        enemy.instanceId, enemy.position, false, destination, false,
-                        targetPos, damage, defeated));
+                    AttackPiece(board, enemy, destination, targetPos, target, actions);
                     continue;
                 }
 
@@ -105,6 +100,51 @@ namespace Chebyss.Battle
 
             bool allPiecesDefeated = hadPieces && CountNonKingPlayerPieces(board) == 0;
             return new EnemyTurnResult(kingDefeated: false, actions, allPiecesDefeated);
+        }
+
+        // キングへの攻撃（ダメージ＝pattern.kingDamage）。キングが倒れたらtrue。
+        private static bool AttackKing(BoardState board, PieceSnapshot enemy, EnemyMovementPatternSO pattern,
+            Vector2Int? destination, List<EnemyActionRecord> actions)
+        {
+            int kingDamage = pattern.kingDamage;
+            var kingDamageOutcome = new AttackOutcome(
+                damage: kingDamage,
+                targetDefeated: false,
+                appliedEffects: null,
+                knockbackDestination: null,
+                pursuitMoveCandidates: null,
+                chainCollisionResult: null);
+
+            board.ApplyAttack(true, board.KingPosition, kingDamageOutcome);
+
+            bool kingDown = board.TryGetPlayerPiece(board.KingPosition, out var king) && king.currentHp <= 0;
+            actions.Add(new EnemyActionRecord(
+                enemy.instanceId, enemy.position, false, destination, true,
+                board.KingPosition, kingDamage, kingDown));
+
+            return kingDown;
+        }
+
+        // 味方駒への攻撃（ダメージ＝enemy.attack）。
+        private static void AttackPiece(BoardState board, PieceSnapshot enemy, Vector2Int? destination,
+            Vector2Int targetPos, PieceSnapshot target, List<EnemyActionRecord> actions)
+        {
+            int damage = enemy.attack;
+            bool defeated = target.currentHp - damage <= 0;
+
+            var outcome = new AttackOutcome(
+                damage: damage,
+                targetDefeated: defeated,
+                appliedEffects: null,
+                knockbackDestination: null,
+                pursuitMoveCandidates: null,
+                chainCollisionResult: null);
+
+            board.ApplyAttack(true, targetPos, outcome);
+
+            actions.Add(new EnemyActionRecord(
+                enemy.instanceId, enemy.position, false, destination, false,
+                targetPos, damage, defeated));
         }
 
         // インテント表示用：BoardStateの複製の上でProcess()をそのまま実行し、
