@@ -87,6 +87,14 @@ public class BattleVisualSync : MonoBehaviour
                 var actionState = link.GetComponent<PieceActionStateIndicator>();
                 if (actionState == null) actionState = link.gameObject.AddComponent<PieceActionStateIndicator>();
                 actionState.SetActed(snapshot.actionsLeft <= 0);
+
+                // キング以外は、残り行動回数（最大が2以上の駒だけ）を足元に表示する
+                if (snapshot.pieceType != PieceType.King)
+                {
+                    var actionCount = link.GetComponent<PieceActionCountIndicator>();
+                    if (actionCount == null) actionCount = link.gameObject.AddComponent<PieceActionCountIndicator>();
+                    actionCount.SetCounts(snapshot.actionsLeft, PieceSnapshotFactory.ComputeMaxActions(snapshot.statModifiers));
+                }
             }
         }
 

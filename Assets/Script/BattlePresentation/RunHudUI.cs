@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using Chebyss.Battle;
 
-// 戦闘中の階数表示（画面左上）。UIは実行時にコードで生成する。ボス階では階の種類も表示する。
+// 戦闘中の階数表示（画面左上）とコイン表示（画面右上）。UIは実行時にコードで生成する。ボス階では階の種類も表示する。
 public class RunHudUI : MonoBehaviour
 {
     private BattleBootstrapper bootstrapper;
@@ -11,11 +11,15 @@ public class RunHudUI : MonoBehaviour
     private TextMeshProUGUI floorText;
     private TextMeshProUGUI placementHintText;
     private TextMeshProUGUI reinforcementText;
+    private TextMeshProUGUI coinText;
+    private TextMeshProUGUI elapsedText;
+    private int lastShownSecond = -1;
     private string lastReinforcementMessage;
     private bool lastPlacementPhase = true;
     private int? lastSelectedInstanceId;
     private bool hintInitialized;
     private int lastShownFloor = -1;
+    private int lastShownCoins = -1;
 
     public void Initialize(BattleBootstrapper bootstrapper, TMP_FontAsset font)
     {
@@ -23,6 +27,7 @@ public class RunHudUI : MonoBehaviour
         this.font = font;
         BuildUI();
         Refresh();
+        RefreshCoins();
 
         // キー設定が変わったら、配置フェーズの案内を作り直す
         KeyBindings.Changed += OnKeyBindingsChanged;
@@ -30,8 +35,16 @@ public class RunHudUI : MonoBehaviour
 
     void Update()
     {
+        // ランの経過時間（結果画面が開いている間は進めない）
+        if (bootstrapper.RunEnd == null || !bootstrapper.RunEnd.IsOpen)
+            RunState.AddElapsedSeconds(Time.unscaledDeltaTime);
+        RefreshElapsed();
+
         // 階が進んだとき（PrepareNextFloor後など）だけ更新する
         if (floorText != null && RunState.CurrentFloor != lastShownFloor) Refresh();
+
+        // コインが変わったときだけ更新する
+        RefreshCoins();
 
         // 配置フェーズ中だけ案内を出す（バトル開始で非表示にする）。選択状況に応じて文言を切り替える。
         if (placementHintText != null)
@@ -153,6 +166,44 @@ public class RunHudUI : MonoBehaviour
         floorText.color = Color.white;
         floorText.raycastTarget = false;
 
+        // 画面右上（「設定」ボタンの下）のコイン表示
+        var coinObject = new GameObject("CoinText", typeof(RectTransform));
+        coinObject.transform.SetParent(canvasObject.transform, false);
+
+        var coinRect = coinObject.GetComponent<RectTransform>();
+        coinRect.anchorMin = new Vector2(1f, 1f);
+        coinRect.anchorMax = new Vector2(1f, 1f);
+        coinRect.pivot = new Vector2(1f, 1f);
+        coinRect.anchoredPosition = new Vector2(-24f, -92f);
+        coinRect.sizeDelta = new Vector2(320f, 40f);
+
+        coinText = coinObject.AddComponent<TextMeshProUGUI>();
+        if (font != null) coinText.font = font;
+        coinText.richText = true;
+        coinText.fontSize = 28f;
+        coinText.alignment = TextAlignmentOptions.MidlineRight;
+        coinText.color = new Color(1f, 0.9f, 0.4f);
+        coinText.raycastTarget = false;
+
+        // 画面右上（コインの表示の下）の経過時間
+        var elapsedObject = new GameObject("ElapsedText", typeof(RectTransform));
+        elapsedObject.transform.SetParent(canvasObject.transform, false);
+
+        var elapsedRect = elapsedObject.GetComponent<RectTransform>();
+        elapsedRect.anchorMin = new Vector2(1f, 1f);
+        elapsedRect.anchorMax = new Vector2(1f, 1f);
+        elapsedRect.pivot = new Vector2(1f, 1f);
+        elapsedRect.anchoredPosition = new Vector2(-24f, -132f);
+        elapsedRect.sizeDelta = new Vector2(320f, 36f);
+
+        elapsedText = elapsedObject.AddComponent<TextMeshProUGUI>();
+        if (font != null) elapsedText.font = font;
+        elapsedText.richText = true;
+        elapsedText.fontSize = 26f;
+        elapsedText.alignment = TextAlignmentOptions.MidlineRight;
+        elapsedText.color = new Color(0.85f, 0.9f, 1f);
+        elapsedText.raycastTarget = false;
+
         // FloorTextの下に置く配置フェーズの案内（小さめの文字）
         var hintObject = new GameObject("PlacementHintText", typeof(RectTransform));
         hintObject.transform.SetParent(canvasObject.transform, false);
@@ -212,5 +263,29 @@ public class RunHudUI : MonoBehaviour
             text += $"\n<size=70%><color=#FF6060>{rank}階</color></size>";
 
         floorText.text = text;
+    }
+
+    // 経過時間の表示。表示している秒が変わったときだけ更新する。
+    private void RefreshElapsed()
+    {
+        if (elapsedText == null) return;
+
+        int second = (int)RunState.ElapsedSeconds;
+        if (second == lastShownSecond) return;
+
+        lastShownSecond = second;
+        elapsedText.text = $"経過 {TimeDisplay.Format(RunState.ElapsedSeconds)}";
+    }
+
+    // コインの表示。値が変わったときだけ更新する。
+    private void RefreshCoins()
+    {
+        if (coinText == null || bootstrapper == null) return;
+
+        int coins = bootstrapper.DisplayCoins;
+        if (coins == lastShownCoins) return;
+
+        lastShownCoins = coins;
+        coinText.text = $"コイン {coins}";
     }
 }

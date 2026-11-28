@@ -15,6 +15,9 @@ namespace Chebyss.Battle
         public int xp;
         public bool isDead;
 
+        // 出撃枠（RunState）で「出撃」になっているか。falseは控え。
+        public bool isDeployed;
+
         public readonly EquipmentInstance[] slots;
 
         public Vector2Int? lastPlacement;

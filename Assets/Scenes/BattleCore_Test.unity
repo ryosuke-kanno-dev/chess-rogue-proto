@@ -1809,7 +1809,29 @@ MonoBehaviour:
   pawnPrefab: {fileID: 2349975590184600037, guid: 6b0f8918d329ad149a5c4fd153dfab37, type: 3}
   queenPrefab: {fileID: 6992185272231280309, guid: 25ecbb163033daa4685cbe0f7257b53b, type: 3}
   playerPawnPrefab: {fileID: 2349975590184600037, guid: 6b0f8918d329ad149a5c4fd153dfab37, type: 3}
-  startingRoster: 0100000002000000030000000000000004000000
+  startingRoster: 04000000
+  marketSettings:
+    pieceOfferCount: 3
+    equipmentOfferCount: 4
+    priceKnight: 50
+    priceRook: 80
+    priceBishop: 50
+    pricePawn: 30
+    priceQueen: 150
+    weightKnight: 3
+    weightRook: 2
+    weightBishop: 3
+    weightPawn: 3
+    weightQueen: 1
+    equipmentQualityTier: 2
+    buyCommon: 8
+    buyRare: 20
+    buyEpic: 50
+    buyLegendary: 120
+    rerollBaseCost: 10
+    rerollCostStep: 10
+  startingDeploymentSlots: 3
+  deploymentSlotsPerBossFloor: 1
   stagingOrigin: {x: -5.5, y: 0.25, z: -2.5}
   stagingSpacing: {x: 0, y: 0, z: 1}
   boardGenerator: {fileID: 743558630}
@@ -1873,6 +1895,19 @@ MonoBehaviour:
     assaultAttackBonus: 1
     archerHpRatio: 0.6
     archerAttackBonus: 0
+  economySettings:
+    scoutKillCoins: 2
+    assaultKillCoins: 3
+    archerKillCoins: 3
+    retreaterKillCoins: 5
+    bossKillCoins: 10
+    sellCommon: 3
+    sellRare: 8
+    sellEpic: 20
+    sellLegendary: 50
+    floorClearBase: 5
+    floorClearPerFloor: 1
+    bossFloorClearBonus: 10
   bossStartPosition: {x: 4, y: 7}
   scoutStartPositions:
   - {x: 2, y: 7}
@@ -1884,7 +1919,7 @@ MonoBehaviour:
   uiFontAsset: {fileID: 11400000, guid: 9da3538de23ecf544b327fe22858d5c8, type: 2}
   senseLevelOverride: -1
   appraisalLevelOverride: -1
-  debugBonusSkillPoints: 20
+  debugBonusSkillPoints: 0
   pawnStandardPosition: {x: 4, y: 2}
   knightStandardPosition: {x: 2, y: 1}
   bishopStandardPosition: {x: 3, y: 1}

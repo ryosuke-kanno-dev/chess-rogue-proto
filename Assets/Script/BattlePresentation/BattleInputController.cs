@@ -220,10 +220,12 @@ public class BattleInputController : MonoBehaviour
     private void BeginPursuitSelection(Vector2Int knightPos, IReadOnlyList<Vector2Int> candidates)
     {
         highlightController.ClearHighlights();
-        intentDisplay.ClearHighlights();
         selectedPos = null;
         pursuingKnightPos = knightPos;
         pursuitCandidates = new List<Vector2Int>(candidates);
+
+        // 撃破で盤面が変わったため、敵の予告を更新する
+        RefreshIntents();
 
         var turnController = bootstrapper.TurnController;
         foreach (var pos in pursuitCandidates)
@@ -250,7 +252,6 @@ public class BattleInputController : MonoBehaviour
     private void Select(Vector2Int cell, BattleTurnController turnController)
     {
         selectedPos = cell;
-        intentDisplay.ClearHighlights();
         highlightController.ShowHighlightsFor(turnController, cell);
     }
 

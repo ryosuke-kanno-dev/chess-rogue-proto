@@ -6,7 +6,7 @@ namespace Chebyss.Battle
 {
     /// <summary>
     /// シーン再読み込み（階の切り替え）をまたいで維持する、ラン全体の状態。
-    /// 未装備の所持品・駒の名簿（装備スロット・経験値・倒れているか・前回の配置）・現在の階・次の階の敵計画を保持する。
+    /// 未装備の所持品・コイン・駒の名簿（装備スロット・経験値・倒れているか・前回の配置）・現在の階・次の階の敵計画を保持する。
     /// 装備スロットの変更は必ずこのクラスのメソッド経由で行う（所持品との整合性を保つため）。
     /// 駒は1体ごとにRosterPiece（rosterId）で管理する。
     /// </summary>
@@ -14,6 +14,8 @@ namespace Chebyss.Battle
     {
         public const int SlotsPerPiece = 3;
         public const int MaxSenseLevel = 3;
+        public const int MaxDeploymentSlots = 8;
+        public const int MaxRosterSize = 10;
 
         public static PlayerInventory Inventory { get; private set; }
         public static int CurrentFloor { get; set; }
@@ -22,11 +24,24 @@ namespace Chebyss.Battle
         // ラン全体で固定の乱数シード（階ごとの敵生成に使う）。Reset()のたびに新しく決まる。
         public static int RunSeed { get; private set; }
 
+        // 所持しているコイン（通貨）。0未満にならない。
+        public static int Coins { get; private set; }
+
         // ラン結果画面用の統計
         public static int FloorsCleared { get; private set; }
         public static int EnemiesDefeated { get; private set; }
         public static int ItemsCollected { get; private set; }
         public static int PiecesLost { get; private set; }
+
+        // ランの経過時間（秒）。結果画面が開いている間は進めない（RunHudUIが加算する）
+        public static float ElapsedSeconds { get; private set; }
+
+        // 経過時間を加える。1フレームで加えるのは最大1秒（シーン読み込みなどで時間が飛ばないようにする）
+        public static void AddElapsedSeconds(float deltaSeconds)
+        {
+            if (!(deltaSeconds > 0f)) return;
+            ElapsedSeconds += Mathf.Min(deltaSeconds, 1f);
+        }
 
         // スキルポイントと取得済みスキル
         public static int SkillPoints { get; private set; }
@@ -38,8 +53,22 @@ namespace Chebyss.Battle
 
         public static IReadOnlyList<RosterPiece> Roster => roster;
 
+        // 現在の階の市場の品揃え（MarketServiceが作る。Reset()でnullに戻る）
+        public static MarketState Market { get; private set; }
+
+        public static void SetMarket(MarketState market)
+        {
+            Market = market;
+        }
+
         // InitializeRosterが呼ばれたか（Reset()でfalseに戻る）
         public static bool RosterInitialized { get; private set; }
+
+        // 出撃枠（名簿の駒のうち、バトルに出せる体数）。InitializeDeploymentが呼ばれるまでは0。
+        public static int DeploymentSlots { get; private set; }
+
+        // InitializeDeploymentが呼ばれたか（Reset()でfalseに戻る）
+        public static bool DeploymentInitialized { get; private set; }
 
         // キングのスキル（ラン全体で持ち越す）
         private static readonly HashSet<string> ownedSkills = new HashSet<string>();
@@ -62,15 +91,21 @@ namespace Chebyss.Battle
             roster.Clear();
             nextRosterId = 1;
             RosterInitialized = false;
+            DeploymentSlots = 0;
+            DeploymentInitialized = false;
+            Market = null;
 
             CurrentFloor = 1;
             NextEncounter = null;
             RunSeed = new System.Random().Next();
 
+            Coins = 0;
+
             FloorsCleared = 0;
             EnemiesDefeated = 0;
             ItemsCollected = 0;
             PiecesLost = 0;
+            ElapsedSeconds = 0f;
 
             SkillPoints = 0;
             ownedSkills.Clear();
@@ -83,6 +118,37 @@ namespace Chebyss.Battle
             EnemiesDefeated += enemiesDefeated;
             ItemsCollected += itemsCollected;
             PiecesLost += piecesLost;
+        }
+
+        // ---- コイン ----
+
+        // コインを増減する（負の値で減る）。0未満にはならない。
+        public static void AddCoins(int amount)
+        {
+            Coins = Mathf.Max(0, Coins + amount);
+        }
+
+        // amountが0より大きく、所持コイン以下のときだけ消費してtrue。
+        public static bool TrySpendCoins(int amount)
+        {
+            if (amount <= 0) return false;
+            if (Coins < amount) return false;
+
+            Coins -= amount;
+            return true;
+        }
+
+        // 所持品（未装備）のitemを、priceで売却する。所持品から取り除き、priceぶんコインが増える。
+        // 所持品にない物（装備中の物を含む）・null・負の価格は、何も変えずfalse。
+        public static bool TrySellItem(EquipmentInstance item, int price)
+        {
+            if (item == null) return false;
+            if (price < 0) return false;
+            if (!Inventory.Contains(item)) return false;
+
+            Inventory.Remove(item);
+            AddCoins(price);
+            return true;
         }
 
         // ---- 名簿 ----
@@ -104,6 +170,12 @@ namespace Chebyss.Battle
             {
                 foreach (var type in types)
                 {
+                    if (roster.Count >= MaxRosterSize)
+                    {
+                        Debug.LogWarning($"[RunState] 名簿の上限（{MaxRosterSize}体）を超える分は無視します。");
+                        break;
+                    }
+
                     if (!IsRosterType(type))
                     {
                         Debug.LogWarning($"[RunState] 名簿に入れられない駒種です（{type}）。無視します。");
@@ -120,6 +192,8 @@ namespace Chebyss.Battle
         // 名簿に駒を1体追加する。対象外の種類ならnull。
         public static RosterPiece AddToRoster(PieceType type)
         {
+            if (roster.Count >= MaxRosterSize) return null; // 名簿の上限
+
             if (!IsRosterType(type))
             {
                 Debug.LogWarning($"[RunState] 名簿に入れられない駒種です（{type}）。");
@@ -127,9 +201,97 @@ namespace Chebyss.Battle
             }
 
             var piece = new RosterPiece(nextRosterId++, type);
+
+            // 出撃枠に空きがあれば出撃、なければ控え
+            if (DeploymentInitialized && DeployedCount < DeploymentSlots) piece.isDeployed = true;
+
             roster.Add(piece);
             return piece;
         }
+
+        // ---- 出撃枠 ----
+
+        // 出撃枠を設定し、名簿の順に、生存している駒を枠が埋まるまで出撃にする（それ以外は控え）。
+        public static void InitializeDeployment(int slots)
+        {
+            DeploymentSlots = Mathf.Clamp(slots, 1, MaxDeploymentSlots);
+            DeploymentInitialized = true;
+
+            foreach (var piece in roster) piece.isDeployed = false;
+
+            int deployed = 0;
+            foreach (var piece in roster)
+            {
+                if (deployed >= DeploymentSlots) break;
+                if (piece.isDead) continue;
+
+                piece.isDeployed = true;
+                deployed++;
+            }
+        }
+
+        // 出撃枠を増やす（上限はMaxDeploymentSlots）。枠が増えても、自動では出撃にしない。
+        public static void AddDeploymentSlots(int amount)
+        {
+            if (amount <= 0) return;
+
+            DeploymentSlots = Mathf.Min(MaxDeploymentSlots, DeploymentSlots + amount);
+        }
+
+        // 出撃中の、生存している駒の数
+        public static int DeployedCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (var piece in roster)
+                    if (piece.isDeployed && !piece.isDead) count++;
+                return count;
+            }
+        }
+
+        // 生存している駒の数
+        public static int LivingCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (var piece in roster)
+                    if (!piece.isDead) count++;
+                return count;
+            }
+        }
+
+        public static bool IsDeployed(int rosterId)
+        {
+            return TryGetRosterPiece(rosterId, out var piece) && piece.isDeployed && !piece.isDead;
+        }
+
+        // 出撃⇔控えを切り替える。出撃にできるのは、生存していて控えの駒で、枠に空きがあるときだけ。
+        // 控えにできるのは、出撃中で、出撃中の駒が2体以上いるときだけ（最後の1体は控えにできない）。
+        public static bool TrySetDeployed(int rosterId, bool deployed)
+        {
+            if (!TryGetRosterPiece(rosterId, out var piece)) return false;
+
+            if (deployed)
+            {
+                if (piece.isDead) return false;
+                if (piece.isDeployed) return false;
+                if (DeployedCount >= DeploymentSlots) return false;
+
+                piece.isDeployed = true;
+                return true;
+            }
+
+            if (!piece.isDeployed || piece.isDead) return false;
+            if (DeployedCount < 2) return false;
+
+            piece.isDeployed = false;
+            return true;
+        }
+
+        // バトルを始められるか。出撃中の駒が1体以上いる（生存している駒がいない場合は、出撃の対象がないため可）。
+        public static bool CanStartBattle => DeployedCount >= 1 || LivingCount == 0;
 
         public static bool TryGetRosterPiece(int id, out RosterPiece piece)
         {
@@ -262,6 +424,7 @@ namespace Chebyss.Battle
             }
 
             piece.isDead = true;
+            piece.isDeployed = false; // 枠が空く
         }
 
         // 墓地の駒を、所持品の装備1つを消費して蘇生する。蘇生した駒の装備スロットは空のまま。
@@ -273,6 +436,9 @@ namespace Chebyss.Battle
 
             Inventory.Remove(sacrifice); // 消費（所持品へ戻さない）
             piece.isDead = false;
+
+            // 枠に空きがあれば出撃、なければ控え（蘇生はされている）
+            piece.isDeployed = DeployedCount < DeploymentSlots;
             return true;
         }
 

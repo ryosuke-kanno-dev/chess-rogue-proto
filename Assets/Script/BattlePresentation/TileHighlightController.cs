@@ -10,6 +10,9 @@ public class TileHighlightController : MonoBehaviour
     private List<Vector2Int> lastAttackable = new();
     private Vector2Int? lastSelfPos;
 
+    // 選択中の駒のマス（未選択・追撃移動中はnull）。EnemyThreatDisplayが参照する
+    public Vector2Int? SelectedCell => lastSelfPos;
+
     public void ShowHighlightsFor(BattleTurnController turnController, Vector2Int piecePos)
     {
         ClearHighlights();

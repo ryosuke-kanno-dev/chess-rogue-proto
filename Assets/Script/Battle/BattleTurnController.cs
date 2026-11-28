@@ -37,6 +37,12 @@ namespace Chebyss.Battle
         // このバトルで倒した敵の数（増援を含む）
         public int DefeatedEnemyCount { get; private set; }
 
+        // 敵の種類ごとの、撃破で得るコイン（nullなら0）。
+        public Func<EnemyArchetype, int> CoinReward { get; set; }
+
+        // このバトルで、敵の撃破により得たコインの合計（増援を含む）
+        public int CoinsEarned { get; private set; }
+
         // スキル「拾得ボーナス強化」：駒で拾ったとき、この確率でレアリティが+1ではなく+2になる
         public float PickupDoubleBoostChance { get; set; }
 
@@ -121,6 +127,7 @@ namespace Chebyss.Battle
             if (outcome.targetDefeated)
             {
                 DefeatedEnemyCount++;
+                CoinsEarned += Mathf.Max(0, CoinReward?.Invoke(target.enemyArchetype) ?? 0);
                 AwardExperienceForKill(target);
                 SpawnDropForDefeatedEnemy(target, targetPos);
                 if (!board.GetAllEnemyPiecePositionsOrdered().Any())

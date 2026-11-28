@@ -20,6 +20,7 @@ public class BattleControlsUI : MonoBehaviour
     private Button phaseButton;
     private TextMeshProUGUI phaseLabel;
     private TextMeshProUGUI keyHintText;
+    private TextMeshProUGUI threatHintText;
     private int lastHintState = -1;
     private bool hintDirty = true;
 
@@ -95,6 +96,7 @@ public class BattleControlsUI : MonoBehaviour
         }
 
         keyHintText.gameObject.SetActive(state >= 0);
+        threatHintText.gameObject.SetActive(state >= 0);
         if (state < 0)
         {
             lastHintState = -1;
@@ -106,6 +108,7 @@ public class BattleControlsUI : MonoBehaviour
         hintDirty = false;
 
         SetLabel(keyHintText, BuildKeyHint(state));
+        SetLabel(threatHintText, BuildThreatHint());
     }
 
     private static string BuildKeyHint(int state)
@@ -124,6 +127,13 @@ public class BattleControlsUI : MonoBehaviour
             case 4: return $"[{move}] カーソル　[{next}] 移動・攻撃先　[{confirm}] 決定　[{cancel}] キャンセル　[{endTurn}] ターン終了";
             default: return $"[{move}] カーソル　[{next}] 次の駒　[{confirm}] 駒を選ぶ　[{endTurn}] ターン終了";
         }
+    }
+
+    // 危険マスの1行説明とキー
+    private static string BuildThreatHint()
+    {
+        string toggle = KeyBindings.GetLabel(GameAction.ToggleThreatAll);
+        return $"[{toggle}] 危険マス全体表示　斜線のマス＝次の敵ターンに、そこに駒がいると攻撃されるかもしれないマス";
     }
 
     private void OnKeyBindingsChanged()
@@ -239,6 +249,23 @@ public class BattleControlsUI : MonoBehaviour
         keyHintText.color = new Color(1f, 1f, 1f, 0.75f);
         keyHintText.raycastTarget = false;
         hintRect.gameObject.SetActive(false);
+
+        // 操作ヒントのさらに上（下端から136px上）に、危険マスの1行説明を表示する
+        var threatHintRect = CreateRect("ThreatHintText", root);
+        threatHintRect.anchorMin = new Vector2(0.5f, 0f);
+        threatHintRect.anchorMax = new Vector2(0.5f, 0f);
+        threatHintRect.pivot = new Vector2(0.5f, 0f);
+        threatHintRect.anchoredPosition = new Vector2(0f, 136f);
+        threatHintRect.sizeDelta = new Vector2(1800f, 36f);
+
+        threatHintText = threatHintRect.gameObject.AddComponent<TextMeshProUGUI>();
+        if (font != null) threatHintText.font = font;
+        threatHintText.richText = true;
+        threatHintText.fontSize = 22f;
+        threatHintText.alignment = TextAlignmentOptions.Center;
+        threatHintText.color = new Color(1f, 0.92f, 0.45f, 0.8f);
+        threatHintText.raycastTarget = false;
+        threatHintRect.gameObject.SetActive(false);
 
         controlsRow.SetActive(false);
     }

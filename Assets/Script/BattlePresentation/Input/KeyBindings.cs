@@ -244,16 +244,17 @@ public static class KeyBindings
     {
         bindings.Clear();
 
-        Define(GameAction.MoveUp,       new KeyBindingEntry(Key.UpArrow),    new KeyBindingEntry(Key.W));
-        Define(GameAction.MoveDown,     new KeyBindingEntry(Key.DownArrow),  new KeyBindingEntry(Key.S));
-        Define(GameAction.MoveLeft,     new KeyBindingEntry(Key.LeftArrow),  new KeyBindingEntry(Key.A));
-        Define(GameAction.MoveRight,    new KeyBindingEntry(Key.RightArrow), new KeyBindingEntry(Key.D));
-        Define(GameAction.Confirm,      new KeyBindingEntry(Key.Enter),      new KeyBindingEntry(Key.NumpadEnter));
-        Define(GameAction.Cancel,       new KeyBindingEntry(Key.Escape),     new KeyBindingEntry(Key.Backspace));
-        Define(GameAction.NextPiece,    new KeyBindingEntry(Key.Tab),        default);
-        Define(GameAction.PrevPiece,    new KeyBindingEntry(Key.Tab, true),  default);
-        Define(GameAction.EndTurn,      new KeyBindingEntry(Key.Space),      default);
-        Define(GameAction.OpenSettings, new KeyBindingEntry(Key.F1),         default);
+        Define(GameAction.MoveUp,          new KeyBindingEntry(Key.UpArrow),    new KeyBindingEntry(Key.W));
+        Define(GameAction.MoveDown,        new KeyBindingEntry(Key.DownArrow),  new KeyBindingEntry(Key.S));
+        Define(GameAction.MoveLeft,        new KeyBindingEntry(Key.LeftArrow),  new KeyBindingEntry(Key.A));
+        Define(GameAction.MoveRight,       new KeyBindingEntry(Key.RightArrow), new KeyBindingEntry(Key.D));
+        Define(GameAction.Confirm,         new KeyBindingEntry(Key.Enter),      new KeyBindingEntry(Key.NumpadEnter));
+        Define(GameAction.Cancel,          new KeyBindingEntry(Key.Escape),     new KeyBindingEntry(Key.Backspace));
+        Define(GameAction.NextPiece,       new KeyBindingEntry(Key.Tab),        default);
+        Define(GameAction.PrevPiece,       new KeyBindingEntry(Key.Tab, true),  default);
+        Define(GameAction.EndTurn,         new KeyBindingEntry(Key.Space),      default);
+        Define(GameAction.OpenSettings,    new KeyBindingEntry(Key.F1),         default);
+        Define(GameAction.ToggleThreatAll, new KeyBindingEntry(Key.T),          default);
     }
 
     private static void Define(GameAction action, KeyBindingEntry slot0, KeyBindingEntry slot1)

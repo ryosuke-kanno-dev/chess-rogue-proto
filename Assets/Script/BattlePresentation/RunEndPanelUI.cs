@@ -18,6 +18,8 @@ public class RunEndPanelUI : MonoBehaviour
     private TextMeshProUGUI summaryText;
     private Button newRunButton;
     private int openedFrame = -1;
+
+    public bool IsOpen => canvasObject != null && canvasObject.activeSelf;
     private TextMeshProUGUI keyHintText;
 
     public void Initialize(BattleBootstrapper bootstrapper, TMP_FontAsset font)
@@ -37,7 +39,8 @@ public class RunEndPanelUI : MonoBehaviour
         sb.Append($"クリアした階: {RunState.FloorsCleared}\n");
         sb.Append($"倒した敵: {RunState.EnemiesDefeated}\n");
         sb.Append($"獲得した装備: {RunState.ItemsCollected}\n");
-        sb.Append($"失った駒: {RunState.PiecesLost}");
+        sb.Append($"失った駒: {RunState.PiecesLost}\n");
+        sb.Append($"経過時間: {TimeDisplay.Format(RunState.ElapsedSeconds)}");
         summaryText.text = sb.ToString();
 
         if (EventSystem.current == null)

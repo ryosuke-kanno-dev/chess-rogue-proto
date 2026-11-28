@@ -23,8 +23,8 @@ public class BattleSettingsPanelUI : MonoBehaviour
 
     private GameObject settingsCanvas;
     private TextMeshProUGUI messageText;
-    private readonly TextMeshProUGUI[,] slotLabels = new TextMeshProUGUI[10, KeyBindings.SlotCount];
-    private readonly Button[,] slotButtons = new Button[10, KeyBindings.SlotCount];
+    private readonly TextMeshProUGUI[,] slotLabels = new TextMeshProUGUI[Actions.Length, KeyBindings.SlotCount];
+    private readonly Button[,] slotButtons = new Button[Actions.Length, KeyBindings.SlotCount];
 
     // キーの受付状態
     private bool capturing;

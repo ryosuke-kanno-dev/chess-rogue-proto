@@ -191,14 +191,15 @@ namespace Chebyss.Battle
             return found;
         }
 
-        private static bool HasActiveEffect(PieceSnapshot piece, StatusEffectType type)
+        // EnemyThreatCalculatorと共有する（スタン・スロウの判定を、敵ターンの処理と危険マスの計算で同一にする）
+        internal static bool HasActiveEffect(PieceSnapshot piece, StatusEffectType type)
         {
             foreach (var effect in piece.statusEffects)
                 if (effect.type == type && effect.remainingTurns > 0) return true;
             return false;
         }
 
-        private static bool ShouldSkipMoveBySlow(PieceSnapshot piece, int currentTurn)
+        internal static bool ShouldSkipMoveBySlow(PieceSnapshot piece, int currentTurn)
         {
             foreach (var effect in piece.statusEffects)
             {

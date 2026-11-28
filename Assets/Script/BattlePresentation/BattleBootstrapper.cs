@@ -32,8 +32,17 @@ public class BattleBootstrapper : MonoBehaviour
     [SerializeField] private GameObject playerPawnPrefab; // Pawn_Prefab（プレイヤー側のポーン本体として使用）
 
     [Header("ラン開始時の名簿")]
-    [Tooltip("ラン開始時の名簿。確認用に、同じ種類を複数指定できる（Knight・Rook・Bishop・Pawn・Queenのみ）")]
-    [SerializeField] private PieceType[] startingRoster = { PieceType.Queen, PieceType.Knight, PieceType.Rook, PieceType.Bishop, PieceType.Pawn };
+    [Tooltip("ラン開始時の名簿。Knight・Rook・Bishop・Pawn・Queenのみ。最終形はクイーンのみ")]
+    [SerializeField] private PieceType[] startingRoster = { PieceType.Queen };
+
+    [Header("市場")]
+    [SerializeField] private MarketSettings marketSettings = new MarketSettings();
+
+    [Header("出撃枠")]
+    [Tooltip("ラン開始時の出撃枠（名簿の駒のうち、バトルに出せる体数。キングは含まない）。名簿の駒の数以上にすると、全員が出撃する")]
+    [SerializeField] private int startingDeploymentSlots = 3;
+    [Tooltip("ボス階をクリアするごとに増える出撃枠")]
+    [SerializeField] private int deploymentSlotsPerBossFloor = 1;
 
     [Header("配置フェーズの待機位置（盤面外の仮置き場）")]
     [Tooltip("生成する名簿の駒のi番目（生存中の駒の、名簿の順）の待機位置 = Origin + Spacing × i")]
@@ -46,6 +55,9 @@ public class BattleBootstrapper : MonoBehaviour
 
     [Header("状態異常の表示（駒の頭上のSTUN/SLOWラベル）")]
     [SerializeField] private StatusIndicatorSettings statusIndicatorSettings = new StatusIndicatorSettings();
+
+    [Header("危険マスの表示（斜線）")]
+    [SerializeField] private EnemyThreatSettings threatSettings = new EnemyThreatSettings();
 
     [Header("ポーンの経験値・進化（仮数値。Phase2/3の数値スケール統一時に本調整する）")]
     [SerializeField] private PawnGrowthRules pawnGrowthRules = new PawnGrowthRules();
@@ -65,6 +77,9 @@ public class BattleBootstrapper : MonoBehaviour
 
     [Header("階ごとの敵生成（暫定）")]
     [SerializeField] private EncounterGeneratorSettings encounterSettings = new EncounterGeneratorSettings();
+
+    [Header("コイン・売却")]
+    [SerializeField] private EconomySettings economySettings = new EconomySettings();
 
     [Header("敵の初期配置（プロトタイプ用の固定データ。フロア/呪縛レベル未実装のための仮対応）")]
     // 未使用（EncounterGeneratorが配置を決める）
@@ -151,9 +166,26 @@ public class BattleBootstrapper : MonoBehaviour
     public LoadoutPanelUI Loadout { get; private set; }
     public RunEndPanelUI RunEnd { get; private set; }
     public SkillTreePanelUI SkillTree { get; private set; }
+    public MarketPanelUI Market { get; private set; }
+
+    // 市場の設定・品揃え（装備画面の市場が参照する）
+    public MarketSettings MarketConfig => marketSettings;
+    public MarketState EnsureMarket() => MarketService.EnsureStock(marketSettings, RunState.CurrentFloor, RunState.RunSeed);
+    public bool TryRerollMarket() => MarketService.TryReroll(marketSettings, RunState.RunSeed);
+    public int GetMarketRerollCost() => MarketService.GetRerollCost(marketSettings);
 
     // 直近の勝利で得たスキルポイント（装備画面が表示する）
     public int LastSkillPointsGained { get; private set; }
+
+    // 直近の勝利で増えた出撃枠（ボス階のクリアのとき。装備画面が表示する）
+    public int LastDeploymentSlotsGained { get; private set; }
+
+    // 直近の勝利で得たコイン（敵の撃破＋階のクリア。装備画面が表示する）
+    public int LastCoinsGained { get; private set; }
+
+    // 戦闘中の表示用のコイン。勝利の確定前は、このバトルの撃破で得た分を足す（敵を倒すたびに増えて見える）。
+    public int DisplayCoins =>
+        RunState.Coins + (!victoryCommitted && TurnController != null ? TurnController.CoinsEarned : 0);
 
     // 配置フェーズ中はtrue、StartBattlePhaseの後はfalse
     public bool IsPlacementPhase { get; private set; } = true;
@@ -211,6 +243,9 @@ public class BattleBootstrapper : MonoBehaviour
         // 名簿（ラン開始時だけ作る。以後はRunStateが保持する）
         if (!RunState.RosterInitialized) RunState.InitializeRoster(startingRoster);
 
+        // 出撃枠（ラン開始時だけ作る。以後はRunStateが保持する）
+        if (!RunState.DeploymentInitialized) RunState.InitializeDeployment(startingDeploymentSlots);
+
         // 確認用：ラン開始時（1階・スキル未取得）だけ、スキルポイントを追加する
         if (RunState.CurrentFloor == 1 && RunState.FloorsCleared == 0 &&
             RunState.SkillPoints == 0 && RunState.OwnedSkills.Count == 0 && debugBonusSkillPoints > 0)
@@ -253,6 +288,9 @@ public class BattleBootstrapper : MonoBehaviour
         KeyboardCursor = gameObject.AddComponent<KeyboardCursorController>();
         KeyboardCursor.Initialize(this, boardGenerator, rangePreview);
 
+        var threatDisplay = gameObject.AddComponent<EnemyThreatDisplay>();
+        threatDisplay.Initialize(this, boardGenerator, threatSettings, BuildEnemyPatternTable());
+
         if (uiFontAsset == null)
             Debug.LogWarning("[BattleBootstrapper] Ui Font Asset がInspectorで未割り当てです。装備画面の日本語が表示されません。");
 
@@ -274,6 +312,9 @@ public class BattleBootstrapper : MonoBehaviour
         SkillTree = gameObject.AddComponent<SkillTreePanelUI>();
         SkillTree.Initialize(this, uiFontAsset);
 
+        Market = gameObject.AddComponent<MarketPanelUI>();
+        Market.Initialize(this, uiFontAsset);
+
         // スキル「王の体力」の加算を含める
         int kingMaxHp = kingHp + RunState.GetSkillKingHpBonus();
         var king = PieceSnapshotFactory.Create(
@@ -292,8 +333,8 @@ public class BattleBootstrapper : MonoBehaviour
         int stagingIndex = 0;
         foreach (var rosterPiece in RunState.Roster)
         {
-            // 墓地の駒は生成せず、名簿にもドラッグ設定にも含めない
-            if (rosterPiece.isDead) continue;
+            // 墓地の駒と控えの駒は生成せず、名簿にもドラッグ設定にも含めない
+            if (rosterPiece.isDead || !rosterPiece.isDeployed) continue;
             if (!TryGetPlayerSpec(rosterPiece.type, out var spec)) continue;
 
             var stagingPosition = stagingOrigin + stagingSpacing * stagingIndex;
@@ -335,6 +376,19 @@ public class BattleBootstrapper : MonoBehaviour
         AutoPlaceRoster(draggableSetups);
 
         HighlightDeploymentZone();
+    }
+
+    // 敵種ごとのパターンSOの対応表（危険マスの計算用。StartBattlePhaseのenemyPatternsと同じ内容）
+    private Dictionary<EnemyArchetype, EnemyMovementPatternSO> BuildEnemyPatternTable()
+    {
+        return new Dictionary<EnemyArchetype, EnemyMovementPatternSO>
+        {
+            { EnemyArchetype.Boss,      bossPattern },
+            { EnemyArchetype.Scout,     scoutPattern },
+            { EnemyArchetype.Retreater, retreaterPattern },
+            { EnemyArchetype.Assault,   assaultPattern },
+            { EnemyArchetype.Archer,    archerPattern },
+        };
     }
 
     // 駒種ごとの生成情報（プレハブ・基礎HP・基礎攻撃力）を引く。名簿に入れられない駒種ならfalse。
@@ -449,6 +503,12 @@ public class BattleBootstrapper : MonoBehaviour
         }
     }
 
+    // 装備の売却価格（レアリティで決まる）。itemがnullなら0。
+    public int GetSellPrice(EquipmentInstance item)
+    {
+        return item == null ? 0 : economySettings.GetSellPrice(item.rarity);
+    }
+
     // ポーンの成長に関する公開メンバ（装備画面が参照する）
     public bool PawnEvolvedLastBattle { get; private set; }
 
@@ -560,14 +620,30 @@ public class BattleBootstrapper : MonoBehaviour
         int itemCount = TurnController != null ? TurnController.LootLedger.Collected.Count : 0;
         RunState.RecordVictory(enemyCount, itemCount, casualties.Count);
 
+        // コイン：このバトルの撃破で得た分＋階のクリア報酬。最終階でも加える。
+        bool clearedBossFloor = EnemyNames.IsBossFloor(RunState.CurrentFloor, encounterSettings.bossFloorInterval, encounterSettings.finalFloor);
+        int coinsGained = (TurnController != null ? TurnController.CoinsEarned : 0)
+                          + economySettings.GetFloorClearCoins(RunState.CurrentFloor, clearedBossFloor);
+        RunState.AddCoins(coinsGained);
+        LastCoinsGained = coinsGained;
+
         // スキルポイント：ボス階の勝利で2、それ以外で1。最終階（ランクリア）では加えない。
+        // 出撃枠：ボス階の勝利で増える（最終階では加えない）。
         LastSkillPointsGained = 0;
+        LastDeploymentSlotsGained = 0;
         if (!IsFinalFloor)
         {
             bool bossFloor = EnemyNames.IsBossFloor(RunState.CurrentFloor, encounterSettings.bossFloorInterval, encounterSettings.finalFloor);
             int gained = bossFloor ? 2 : 1;
             RunState.AddSkillPoints(gained);
             LastSkillPointsGained = gained;
+
+            if (bossFloor)
+            {
+                int slotsBefore = RunState.DeploymentSlots;
+                RunState.AddDeploymentSlots(deploymentSlotsPerBossFloor);
+                LastDeploymentSlotsGained = RunState.DeploymentSlots - slotsBefore;
+            }
         }
     }
 
@@ -916,6 +992,9 @@ public class BattleBootstrapper : MonoBehaviour
 
         // スキル「拾得ボーナス強化」
         TurnController.PickupDoubleBoostChance = RunState.HasPickupDoubleBoostSkill() ? 0.25f : 0f;
+
+        // 敵の撃破で得るコイン
+        TurnController.CoinReward = a => economySettings.GetKillCoins(a);
 
         // 増援（計画が空なら設定しない＝従来の動作のまま）
         if (currentEncounter != null && currentEncounter.reinforcementWaves != null &&

@@ -9,7 +9,7 @@ using UnityEngine.UI;
 using Chebyss.Battle;
 
 // 勝利後の全画面の装備画面（1駒3スロット）。UIはすべて実行時にコードで生成する（シーン編集不要）。
-// 状態（所持品・装備）はRunStateが唯一の真実で、このクラスは表示と操作の橋渡しのみを行う。
+// 状態（所持品・装備・コイン）はRunStateが唯一の真実で、このクラスは表示と操作の橋渡しのみを行う。
 public class LoadoutPanelUI : MonoBehaviour
 {
     // 駒の行の高さ（固定）と間隔。名簿が4体のときに、従来の4行（1行216の枠から上下6を引いた高さ）と同じ見た目になる値
@@ -22,7 +22,13 @@ public class LoadoutPanelUI : MonoBehaviour
     private static readonly Color SelectedColor = new Color(0.55f, 0.45f, 0.12f, 1f);
     private static readonly Color PrimaryButtonColor = new Color(0.15f, 0.40f, 0.25f, 1f);
     private static readonly Color ReviveButtonColor = new Color(0.40f, 0.22f, 0.22f, 1f);
+    private static readonly Color SellButtonColor = new Color(0.45f, 0.35f, 0.10f, 1f);
+    private static readonly Color CoinTextColor = new Color(1f, 0.9f, 0.4f);
     private static readonly Color DeadTextColor = new Color(0.5f, 0.52f, 0.58f);
+    private static readonly Color DeployedButtonColor = new Color(0.15f, 0.40f, 0.25f, 1f);
+    private static readonly Color ReserveButtonColor = new Color(0.14f, 0.14f, 0.19f, 1f);
+
+    private const string NeedDeployMessage = "出撃する駒を1体以上選んでください";
 
     private class SlotView
     {
@@ -36,6 +42,13 @@ public class LoadoutPanelUI : MonoBehaviour
     private GameObject canvasObject;
     private RectTransform inventoryContent;
     private TextMeshProUGUI nextFloorInfoText;
+
+    // コインの表示（画面左上）
+    private TextMeshProUGUI coinText;
+
+    // 所持品の売却ボタン
+    private Button sellButton;
+    private TextMeshProUGUI sellLabel;
 
     // 次の階の盤面の簡易図
     private Image[,] mapCells;
@@ -51,6 +64,9 @@ public class LoadoutPanelUI : MonoBehaviour
         public TextMeshProUGUI stat;
         public SlotView[] slots;
         public GameObject reviveButton;
+        public Button deployButton;
+        public Image deployImage;
+        public TextMeshProUGUI deployLabel;
     }
 
     private readonly List<PieceRow> pieceRows = new();
@@ -65,6 +81,7 @@ public class LoadoutPanelUI : MonoBehaviour
     // スキルボタン（キングのスキルツリーを開く）
     private TextMeshProUGUI skillButtonLabel;
     private int lastSkillPoints = -1;
+    private int lastElapsedSecond = -1;
     private bool lastCanAcquire;
     private bool wasSkillTreeOpen;
     private ScrollRect inventoryScroll;
@@ -127,6 +144,20 @@ public class LoadoutPanelUI : MonoBehaviour
             message = message.Length > 0 ? message + "　" + skillPoints : skillPoints;
         }
 
+        // 勝利で得たコイン
+        if (bootstrapper.LastCoinsGained >= 1)
+        {
+            string coins = $"コイン +{bootstrapper.LastCoinsGained}（所持 {RunState.Coins}）";
+            message = message.Length > 0 ? message + "　" + coins : coins;
+        }
+
+        // ボス階のクリアで増えた出撃枠
+        if (bootstrapper.LastDeploymentSlotsGained >= 1)
+        {
+            string deploymentSlots = $"出撃枠 +{bootstrapper.LastDeploymentSlotsGained}（現在 {RunState.DeploymentSlots}）";
+            message = message.Length > 0 ? message + "　" + deploymentSlots : deploymentSlots;
+        }
+
         SetMessage(message);
 
         if (EventSystem.current == null)
@@ -167,6 +198,10 @@ public class LoadoutPanelUI : MonoBehaviour
         var title = CreateText("TitleText", root, "勝利！ 装備を整える", 56f, TextAlignmentOptions.Center, Color.white, false);
         Stretch(title.rectTransform, new Vector2(0f, 0.91f), new Vector2(1f, 1f));
 
+        // 画面左上のコイン表示（右上は「設定」ボタンがあるため使わない）
+        coinText = CreateText("CoinText", root, "", 34f, TextAlignmentOptions.MidlineLeft, CoinTextColor, true);
+        Stretch(coinText.rectTransform, new Vector2(0.02f, 0.92f), new Vector2(0.34f, 0.99f));
+
         BuildPieceColumn(root);
         BuildInventoryPanel(root);
         BuildNextFloorPanel(root);
@@ -174,6 +209,7 @@ public class LoadoutPanelUI : MonoBehaviour
         BuildMessageText(root);
         BuildKeyHintText(root);
         BuildSkillButton(root);
+        BuildMarketButton(root);
 
         canvasObject.SetActive(false);
     }
@@ -268,7 +304,7 @@ public class LoadoutPanelUI : MonoBehaviour
         // 「ビショップ」が1行に収まるよう、自動サイズ（最小18）＋<nobr>で折り返しを禁止する
         var label = CreateText($"PieceLabel_{rosterId}", row, $"<nobr>{RosterNames.GetDisplayName(piece)}</nobr>", 30f, TextAlignmentOptions.Center, Color.white, true);
         label.fontSizeMin = 18f;
-        Stretch(label.rectTransform, new Vector2(0f, 0f), new Vector2(0.15f, 1f));
+        Stretch(label.rectTransform, new Vector2(0f, 0.36f), new Vector2(0.15f, 1f));
 
         var stat = CreateText($"StatText_{rosterId}", row, "", 21f, TextAlignmentOptions.MidlineLeft, Color.white, true);
         Stretch(stat.rectTransform, new Vector2(0.15f, 0.68f), new Vector2(0.99f, 1f));
@@ -295,6 +331,13 @@ public class LoadoutPanelUI : MonoBehaviour
         reviveButton.onClick.AddListener(() => OnReviveClicked(rosterId));
         reviveButton.gameObject.SetActive(false);
 
+        // 駒名の下の「出撃」「控え」切り替えボタン（生存中の駒の行だけに表示する）
+        var deployButton = CreateButton($"DeployButton_{rosterId}", row, out var deployLabel, out var deployImage, ReserveButtonColor, 22f);
+        Stretch(deployButton.GetComponent<RectTransform>(), new Vector2(0.01f, 0.06f), new Vector2(0.14f, 0.34f));
+        deployLabel.alignment = TextAlignmentOptions.Center;
+        deployLabel.text = "控え";
+        deployButton.onClick.AddListener(() => OnDeployClicked(rosterId));
+
         return new PieceRow
         {
             rosterId = rosterId,
@@ -302,7 +345,10 @@ public class LoadoutPanelUI : MonoBehaviour
             label = label,
             stat = stat,
             slots = views,
-            reviveButton = reviveButton.gameObject
+            reviveButton = reviveButton.gameObject,
+            deployButton = deployButton,
+            deployImage = deployImage,
+            deployLabel = deployLabel
         };
     }
 
@@ -312,8 +358,17 @@ public class LoadoutPanelUI : MonoBehaviour
         Stretch(panel, new Vector2(0.52f, 0.44f), new Vector2(0.98f, 0.90f));
         panel.gameObject.AddComponent<Image>().color = PanelColor;
 
-        var header = CreateText("InventoryHeader", panel, "所持品（クリックで選択 → スロットをクリックで装備）", 22f, TextAlignmentOptions.MidlineLeft, new Color(0.8f, 0.8f, 0.9f), false);
-        Stretch(header.rectTransform, new Vector2(0.02f, 0.92f), new Vector2(0.98f, 1f));
+        // 見出しは「売却」ボタンと重ならないよう、右側を空けて自動サイズにする
+        var header = CreateText("InventoryHeader", panel, "所持品（クリックで選択 → スロットをクリックで装備）", 22f, TextAlignmentOptions.MidlineLeft, new Color(0.8f, 0.8f, 0.9f), true);
+        Stretch(header.rectTransform, new Vector2(0.02f, 0.92f), new Vector2(0.70f, 1f));
+
+        // 見出しの右側の「売却」ボタン（所持品を選択中のときだけ押せる）
+        sellButton = CreateButton("SellButton", panel, out sellLabel, out _, SellButtonColor, 20f);
+        Stretch(sellButton.GetComponent<RectTransform>(), new Vector2(0.72f, 0.925f), new Vector2(0.98f, 0.995f));
+        sellLabel.alignment = TextAlignmentOptions.Center;
+        sellLabel.text = "売却";
+        sellButton.interactable = false;
+        sellButton.onClick.AddListener(OnSellClicked);
 
         var scrollRect = CreateRect("InventoryScroll", panel);
         Stretch(scrollRect, new Vector2(0f, 0f), new Vector2(1f, 0.92f));
@@ -497,8 +552,13 @@ public class LoadoutPanelUI : MonoBehaviour
         label.text = "次の階へ";
         label.alignment = TextAlignmentOptions.Center;
 
-        // RunStateは静的に維持されるため、シーンを再読み込みするだけで次の階に進める
-        button.onClick.AddListener(() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex));
+        // RunStateは静的に維持されるため、シーンを再読み込みするだけで次の階に進める。
+        // 出撃する駒が1体もいないときは進めない。
+        button.onClick.AddListener(() =>
+        {
+            if (!RunState.CanStartBattle) return;
+            SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+        });
     }
 
     // ---------------------------------------------------------------
@@ -511,8 +571,11 @@ public class LoadoutPanelUI : MonoBehaviour
     {
         if (canvasObject == null || !canvasObject.activeInHierarchy) return;
 
+        // 経過時間の表示は、秒が変わったときだけ更新する
+        if ((int)RunState.ElapsedSeconds != lastElapsedSecond) RefreshCoinText();
+
         // スキルツリーを閉じたら、スキル取得で変わる表示（攻撃力・HP・次の階の情報）を更新する
-        bool skillTreeOpen = SkillTreePanelUI.IsOpen;
+        bool skillTreeOpen = SkillTreePanelUI.IsOpen || MarketPanelUI.IsOpen;
         if (wasSkillTreeOpen && !skillTreeOpen) Refresh();
         wasSkillTreeOpen = skillTreeOpen;
 
@@ -528,8 +591,8 @@ public class LoadoutPanelUI : MonoBehaviour
 
         if (KeyBindings.WasPressed(GameAction.EndTurn) && nextBattleButton != null)
         {
-            // 「ターン終了・配置完了・次へ」のキー：次の階へ
-            nextBattleButton.onClick.Invoke();
+            // 「ターン終了・配置完了・次へ」のキー：次の階へ（出撃する駒がいないときは無視する）
+            if (RunState.CanStartBattle) nextBattleButton.onClick.Invoke();
         }
         else if (KeyBindings.WasPressed(GameAction.Cancel) && selectedItem != null)
         {
@@ -544,7 +607,7 @@ public class LoadoutPanelUI : MonoBehaviour
         KeyBindings.Changed -= RefreshKeyHint;
     }
 
-    // 選択中のUIが無い（または破棄・非表示になった）ときに、最初に見つかったボタンを選択する。
+    // 選択中のUIが無い（または破棄・非表示・操作不能になった）ときに、最初に見つかったボタンを選択する。
     // 矢印キー／WASDでの移動とEnterは、Unity UIの自動ナビゲーションとSubmitに任せる。
     private void EnsureKeyboardSelection()
     {
@@ -555,7 +618,12 @@ public class LoadoutPanelUI : MonoBehaviour
         if (eventSystem == null) return;
 
         var current = eventSystem.currentSelectedGameObject;
-        if (current != null && current.activeInHierarchy) return;
+        if (current != null && current.activeInHierarchy)
+        {
+            // 「売却」ボタンが操作不能になった（選択が解除された）あとは、キーボードの選択を取り直す
+            var selectable = current.GetComponent<Selectable>();
+            if (selectable == null || selectable.IsInteractable()) return;
+        }
 
         var target = FindFirstSelectable();
         if (target != null) eventSystem.SetSelectedGameObject(target);
@@ -626,12 +694,26 @@ public class LoadoutPanelUI : MonoBehaviour
     private void BuildSkillButton(RectTransform root)
     {
         var button = CreateButton("SkillButton", root, out skillButtonLabel, out _, new Color(0.30f, 0.26f, 0.12f, 1f), 26f);
-        Stretch(button.GetComponent<RectTransform>(), new Vector2(0.50f, 0.015f), new Vector2(0.68f, 0.085f));
+        Stretch(button.GetComponent<RectTransform>(), new Vector2(0.42f, 0.015f), new Vector2(0.55f, 0.085f));
         skillButtonLabel.alignment = TextAlignmentOptions.Center;
 
         button.onClick.AddListener(() =>
         {
             if (bootstrapper.SkillTree != null) bootstrapper.SkillTree.Open();
+        });
+    }
+
+    // スキルボタンの右隣の「市場」ボタン
+    private void BuildMarketButton(RectTransform root)
+    {
+        var button = CreateButton("MarketButton", root, out var label, out _, new Color(0.12f, 0.28f, 0.36f, 1f), 26f);
+        Stretch(button.GetComponent<RectTransform>(), new Vector2(0.56f, 0.015f), new Vector2(0.68f, 0.085f));
+        label.alignment = TextAlignmentOptions.Center;
+        label.text = "市場";
+
+        button.onClick.AddListener(() =>
+        {
+            if (bootstrapper.Market != null) bootstrapper.Market.Open();
         });
     }
 
@@ -666,7 +748,7 @@ public class LoadoutPanelUI : MonoBehaviour
         // 選択解除・次の階へは、キー設定に合わせて表示する。
         keyHintText = CreateText("LoadoutKeyHintText", root, BuildKeyHintString(),
             20f, TextAlignmentOptions.MidlineLeft, new Color(0.75f, 0.78f, 0.88f), true);
-        Stretch(keyHintText.rectTransform, new Vector2(0.02f, 0f), new Vector2(0.49f, 0.035f));
+        Stretch(keyHintText.rectTransform, new Vector2(0.02f, 0f), new Vector2(0.41f, 0.035f));
 
         KeyBindings.Changed += RefreshKeyHint;
     }
@@ -685,7 +767,7 @@ public class LoadoutPanelUI : MonoBehaviour
     private void BuildMessageText(RectTransform root)
     {
         messageText = CreateText("LoadoutMessageText", root, "", 24f, TextAlignmentOptions.MidlineLeft, new Color(1f, 0.9f, 0.6f), true);
-        Stretch(messageText.rectTransform, new Vector2(0.02f, 0.015f), new Vector2(0.49f, 0.085f));
+        Stretch(messageText.rectTransform, new Vector2(0.02f, 0.015f), new Vector2(0.41f, 0.085f));
     }
 
     private void SetMessage(string text)
@@ -708,7 +790,39 @@ public class LoadoutPanelUI : MonoBehaviour
 
         selectedItem = null;
         string reviveName = RunState.TryGetRosterPiece(rosterId, out var revived) ? RosterNames.GetDisplayName(revived) : "駒";
-        SetMessage($"{reviveName}を蘇生しました（{sacrifice.itemName}を消費）");
+        string reviveMessage = $"{reviveName}を蘇生しました（{sacrifice.itemName}を消費）";
+        if (!RunState.IsDeployed(rosterId)) reviveMessage += "（出撃枠がいっぱいのため控え）";
+        SetMessage(reviveMessage);
+        Refresh();
+    }
+
+    // 「出撃」「控え」の切り替え
+    private void OnDeployClicked(int rosterId)
+    {
+        bool current = RunState.IsDeployed(rosterId);
+
+        if (RunState.TrySetDeployed(rosterId, !current))
+        {
+            Refresh();
+            return;
+        }
+
+        SetMessage(current
+            ? "出撃する駒が1体以上必要です"
+            : $"出撃枠がいっぱいです（{RunState.DeployedCount}/{RunState.DeploymentSlots}）");
+    }
+
+    // 選択中の所持品を売却する（価格はレアリティで決まる）
+    private void OnSellClicked()
+    {
+        if (selectedItem == null) return;
+
+        var item = selectedItem;
+        int price = bootstrapper.GetSellPrice(item);
+        if (!RunState.TrySellItem(item, price)) return;
+
+        selectedItem = null;
+        SetMessage($"{item.itemName}を売却しました（+{price}コイン）");
         Refresh();
     }
 
@@ -762,6 +876,15 @@ public class LoadoutPanelUI : MonoBehaviour
             // 墓地の駒はスロットを隠し、蘇生ボタンを出す
             row.reviveButton.SetActive(dead);
 
+            // 出撃・控えの切り替えボタンは、生存中の駒の行だけに出す
+            row.deployButton.gameObject.SetActive(!dead);
+            if (!dead)
+            {
+                bool deployed = piece.isDeployed;
+                row.deployLabel.text = deployed ? "出撃" : "控え";
+                row.deployImage.color = deployed ? DeployedButtonColor : ReserveButtonColor;
+            }
+
             var equipped = RunState.GetEquipped(piece.id);
             for (int s = 0; s < RunState.SlotsPerPiece; s++)
             {
@@ -775,10 +898,54 @@ public class LoadoutPanelUI : MonoBehaviour
         }
 
         RefreshInventory();
+        RefreshCoinText();
+        RefreshSellButton();
+        RefreshNextBattleButton();
         nextFloorInfoText.text = BuildNextFloorInfo();
         RefreshMap(Mathf.Clamp(bootstrapper.GetSenseLevel(), 0, RunState.MaxSenseLevel));
         EnsureKeyboardSelection();
         RefreshSkillButton();
+    }
+
+    // 画面左上のコイン・出撃枠の表示
+    private void RefreshCoinText()
+    {
+        lastElapsedSecond = (int)RunState.ElapsedSeconds;
+        if (coinText != null)
+            coinText.text = $"コイン: {RunState.Coins}　出撃枠 {RunState.DeployedCount}/{RunState.DeploymentSlots}\n" +
+                            $"<size=70%>経過 {TimeDisplay.Format(RunState.ElapsedSeconds)}</size>";
+    }
+
+    // 「次の階へ」：出撃する駒が1体もいないときは押せない（メッセージで知らせる）
+    private void RefreshNextBattleButton()
+    {
+        bool canStart = RunState.CanStartBattle;
+        if (nextBattleButton != null) nextBattleButton.interactable = canStart;
+
+        if (messageText == null) return;
+
+        string current = messageText.text ?? "";
+        if (!canStart)
+        {
+            if (!current.Contains(NeedDeployMessage))
+                SetMessage(current.Length > 0 ? current + "　" + NeedDeployMessage : NeedDeployMessage);
+        }
+        else if (current.Contains(NeedDeployMessage))
+        {
+            SetMessage(current.Replace("　" + NeedDeployMessage, "").Replace(NeedDeployMessage, ""));
+        }
+    }
+
+    // 「売却」ボタン：所持品を選択中のときだけ押せる。ラベルに売却価格を出す。
+    private void RefreshSellButton()
+    {
+        if (sellButton == null || sellLabel == null) return;
+
+        bool hasSelection = selectedItem != null;
+        sellButton.interactable = hasSelection;
+        sellLabel.text = hasSelection
+            ? $"売却（+{bootstrapper.GetSellPrice(selectedItem)}コイン）"
+            : "売却";
     }
 
     private void RefreshInventory()
